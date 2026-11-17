@@ -2070,12 +2070,19 @@ const exporter = (() => {
   // 담당자 칸은 쉼표로 구분한 이름을 양식처럼 줄바꿈으로
   const people = (v) => v.split(/\s*[,/]\s*/).filter(Boolean).join('\n');
 
-  // 일지에 들어갈 줄: 그날의 보드 (그날 남아 있던 일 + 그날 끝낸 일)
+  // 스토리 퀘스트는 그날 한 일이 있을 때만 일지에 넣는다: 그날 일정이 있거나, 그날 시작했거나, 그날 끝냈을 때
+  function workedOn(q, dayKey) {
+    return q.schedule.some((e) => e.date === dayKey)
+      || dateUtil.dayOf(q.createdAt) === dayKey
+      || (q.completed && dateUtil.dayOf(q.completedAt || q.createdAt) === dayKey);
+  }
+
+  // 일지에 들어갈 줄: 그날의 보드 (그날 남아 있던 노동 + 그날 끝낸 노동 + 그날 한 일이 있는 스토리 퀘스트)
   function collect(quests, dayKey) {
     const byOld = (a, b) => a.createdAt.localeCompare(b.createdAt);
     const onBoard = daybook.quests(quests, dayKey);
     const daily = onBoard.filter((q) => q.type === 'daily').sort(byOld);
-    const story = onBoard.filter((q) => q.type === 'story').sort(byOld);
+    const story = onBoard.filter((q) => q.type === 'story' && workedOn(q, dayKey)).sort(byOld);
     return [...daily, ...story].map((q) => {
       let detail = q.text;
       // 스토리 퀘스트는 오늘 날짜 일정을 세부사항 아래에 덧붙인다
