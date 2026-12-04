@@ -93,6 +93,20 @@
         "taktak"
       ],
       "port": 8128
+    },
+    {
+      "name": "sumbi",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8129",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "sumbi"
+      ],
+      "port": 8129
     }
   ]
 }
