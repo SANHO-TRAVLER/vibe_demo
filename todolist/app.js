@@ -4,6 +4,7 @@
 const storage = (() => {
   const QUESTS_KEY = 'todayTodo.v1.todos';
   let available = true;
+  const isDay = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
   // 이전 버전 데이터 보정: type 없으면 단기, 단기인데 난이도 없으면 풀뽑기,
   // 마감(due)과 일자별 기록(schedule)이 없으면 빈 값
@@ -24,6 +25,20 @@ const storage = (() => {
           ...e,
           steps: Array.isArray(e.steps) ? e.steps : [],
           memo: typeof e.memo === 'string' ? e.memo : '',
+        }))
+        : [],
+      // ⏳ 대기: 요청하고 회신을 기다리는 일 (업무일지에는 안 들어간다)
+      waits: Array.isArray(q.waits)
+        ? q.waits.map((w) => ({
+          id: String(w.id),
+          text: typeof w.text === 'string' ? w.text : '',
+          place: typeof w.place === 'string' ? w.place : '',
+          waiter: typeof w.waiter === 'string' ? w.waiter : '',
+          memo: typeof w.memo === 'string' ? w.memo : '',
+          requestedAt: isDay(w.requestedAt) ? w.requestedAt : (q.createdAt ? dateUtil.dayOf(q.createdAt) : dateUtil.key()),
+          expectedAt: isDay(w.expectedAt) ? w.expectedAt : '',
+          receivedAt: isDay(w.receivedAt) ? w.receivedAt : null,
+          steps: Array.isArray(w.steps) ? w.steps : [],
         }))
         : [],
     };
@@ -937,6 +952,12 @@ const store = (() => {
     return find(questId)?.schedule.find((e) => e.id === entryId);
   }
 
+  const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+  function findWait(questId, waitId) {
+    return find(questId)?.waits.find((w) => w.id === waitId);
+  }
+
   function commit() {
     storage.save(state.quests);
     listeners.forEach((fn) => fn(state));
@@ -960,6 +981,7 @@ const store = (() => {
         completed: false,
         steps: [],
         schedule: [],
+        waits: [],
         createdAt: dateUtil.stamp(day),
         completedAt: null,
       });
@@ -1091,6 +1113,95 @@ const store = (() => {
       quest.schedule = quest.schedule.filter((e) => e.id !== entryId);
       commit();
     },
+    // ⏳ 대기: 요청하고 회신을 기다리는 일. 회신을 받아도 지우지 않고 기록으로 남긴다
+    addWait(questId, fields, day = dateUtil.key()) {
+      const quest = find(questId);
+      const text = clean(fields.text ?? '');
+      if (!quest || !text) return false;
+      const wait = {
+        id: newId(),
+        text,
+        place: String(fields.place ?? '').trim().slice(0, 200),
+        waiter: String(fields.waiter ?? '').trim().slice(0, 200),
+        memo: '',
+        requestedAt: DAY.test(fields.requestedAt) ? fields.requestedAt : day,
+        expectedAt: DAY.test(fields.expectedAt) ? fields.expectedAt : '',
+        receivedAt: null,
+        steps: [],
+      };
+      quest.waits.push(wait);
+      commit();
+      return wait.id;
+    },
+    // 대기 칸 고치기. 글자 칸은 타이핑마다 저장만(silent) 하고 화면은 view 가 부분만 고친다
+    setWaitField(questId, waitId, field, value, silent = false) {
+      const wait = findWait(questId, waitId);
+      if (!wait) return false;
+      const v = String(value);
+      if (field === 'text') {
+        if (!clean(v)) return false; // 이름은 비울 수 없다
+        wait.text = clean(v);
+      } else if (field === 'place' || field === 'waiter') {
+        wait[field] = v.slice(0, 200);
+      } else if (field === 'memo') {
+        wait.memo = v.slice(0, MEMO_MAX);
+      } else if (field === 'requestedAt') {
+        if (!DAY.test(v)) return false;
+        wait.requestedAt = v;
+      } else if (field === 'expectedAt') {
+        wait.expectedAt = DAY.test(v) ? v : '';
+      } else if (field === 'receivedAt') {
+        if (!DAY.test(v) || !wait.receivedAt) return false;
+        wait.receivedAt = v;
+      } else {
+        return false;
+      }
+      if (silent) storage.save(state.quests);
+      else commit();
+      return true;
+    },
+    // 회신 받음 ↔ 되돌리기
+    toggleWaitReceived(questId, waitId, day = dateUtil.key()) {
+      const wait = findWait(questId, waitId);
+      if (!wait) return;
+      wait.receivedAt = wait.receivedAt ? null : day;
+      commit();
+    },
+    deleteWait(questId, waitId) {
+      const quest = find(questId);
+      if (!quest) return;
+      quest.waits = quest.waits.filter((w) => w.id !== waitId);
+      commit();
+    },
+    // 회신 뒤 할 일
+    addWaitStep(questId, waitId, text) {
+      const wait = findWait(questId, waitId);
+      const trimmed = clean(text);
+      if (!wait || !trimmed) return false;
+      wait.steps.push({ id: newId(), text: trimmed, done: false });
+      commit();
+      return true;
+    },
+    toggleWaitStep(questId, waitId, stepId) {
+      const step = findWait(questId, waitId)?.steps.find((s) => s.id === stepId);
+      if (!step) return;
+      step.done = !step.done;
+      commit();
+    },
+    renameWaitStep(questId, waitId, stepId, text) {
+      const step = findWait(questId, waitId)?.steps.find((s) => s.id === stepId);
+      const trimmed = clean(text);
+      if (!step || !trimmed) return false;
+      step.text = trimmed;
+      commit();
+      return true;
+    },
+    deleteWaitStep(questId, waitId, stepId) {
+      const wait = findWait(questId, waitId);
+      if (!wait) return;
+      wait.steps = wait.steps.filter((s) => s.id !== stepId);
+      commit();
+    },
   };
 
   return {
@@ -1136,6 +1247,7 @@ const view = (() => {
     upcoming: document.getElementById('upcoming'),
     pastBanner: document.getElementById('past-banner'),
     pastBannerText: document.getElementById('past-banner-text'),
+    remind: document.getElementById('remind'),
   };
 
   // 달력에서 퀘스트를 구분하는 색 (먼저 수주한 퀘스트부터 차례로)
@@ -1188,6 +1300,17 @@ const view = (() => {
     btn.type = 'button';
     btn.dataset.action = action;
     btn.setAttribute('aria-label', label);
+    return btn;
+  }
+
+  // 카드에 ⏳ 대기 추가 폼 열기 (기다리는 중이면 개수도 보여 준다)
+  function waitButton(quest) {
+    const active = quest.waits.filter((w) => !w.receivedAt).length;
+    const btn = make('button', 'wait-btn' + (active ? ' has' : ''), active ? `⏳ 대기 ${active}` : '⏳ 대기');
+    btn.type = 'button';
+    btn.dataset.action = 'open-wait-form';
+    btn.title = '대기 추가 (요청하고 회신 기다리는 일)';
+    btn.setAttribute('aria-label', `${quest.text}에 대기 추가`);
     return btn;
   }
 
@@ -1293,10 +1416,13 @@ const view = (() => {
       checkbox(quest.completed, `${diff.label}: ${quest.text} 완료`, 'toggle-quest'),
       tag,
       body,
+      waitButton(quest),
       editButton(`${quest.text} 수정`, 'edit-quest'),
       deleteButton(`${quest.text} 삭제`, 'delete-quest'),
       renderJournal(quest),
     );
+    const waits = renderWaits(quest);
+    if (waits) li.append(waits);
     return li;
   }
 
@@ -1389,6 +1515,273 @@ const view = (() => {
     return box;
   }
 
+  // ---- ⏳ 대기 ----
+  // 예상일 빠른 버튼 (요청일로부터)
+  const WAIT_QUICK = [['+3일', 3], ['+1주', 7], ['+2주', 14], ['+4주', 28]];
+
+  function addDays(key, n) {
+    const d = dateUtil.fromKey(key);
+    d.setDate(d.getDate() + n);
+    return dateUtil.key(d);
+  }
+
+  // 대기 상태: 회신 받음 / 리마인드하기(예상일이 오늘이거나 지남) / D-n / 요청 n일째
+  function waitWhen(wait, today = dateUtil.key()) {
+    if (wait.receivedAt) return { text: `✓ ${dateUtil.shortKey(wait.receivedAt)} 회신`, cls: 'done' };
+    if (wait.expectedAt && wait.expectedAt <= today) {
+      const late = dateUtil.daysBetween(wait.expectedAt, today);
+      return { text: `🔔 리마인드하기${late ? ` (${late}일 지남)` : ' (오늘)'}`, cls: 'overdue', remind: true };
+    }
+    if (wait.expectedAt) return { text: `D-${dateUtil.daysBetween(today, wait.expectedAt)}`, cls: '' };
+    return { text: `요청 ${dateUtil.daysBetween(wait.requestedAt, today) + 1}일째`, cls: '' };
+  }
+
+  // 리마인드할 대기 (회신 전이고 예상일이 오늘이거나 지남), 오래된 것부터
+  function dueWaits(quests, today = dateUtil.key()) {
+    const list = [];
+    quests.forEach((quest) => quest.waits.forEach((wait) => {
+      if (!wait.receivedAt && wait.expectedAt && wait.expectedAt <= today) list.push({ quest, wait });
+    }));
+    return list.sort((a, b) => a.wait.expectedAt.localeCompare(b.wait.expectedAt));
+  }
+
+  // 날짜 칸 + 빠른 버튼 묶음. 편집용이면 data-action 을 붙인다
+  function waitDateRow(value, base, action, label) {
+    const row = make('span', 'wait-date-row');
+    const input = make('input', 'wait-date');
+    input.type = 'date';
+    input.value = value || '';
+    input.setAttribute('aria-label', label);
+    if (action) { input.dataset.action = action; input.dataset.waitField = 'expectedAt'; }
+    row.append(input);
+    WAIT_QUICK.forEach(([text, n]) => {
+      const btn = make('button', 'wait-quick', text);
+      btn.type = 'button';
+      btn.dataset.action = 'wait-quick';
+      btn.dataset.days = String(n);
+      if (base) btn.title = `요청일(${dateUtil.formatKey(base)})로부터 ${text.slice(1)}`;
+      row.append(btn);
+    });
+    return row;
+  }
+
+  function waitInput(id, label, value, field, opts = {}) {
+    const wrap = make('div', `wait-field wf-${field}`);
+    const control = make(opts.textarea ? 'textarea' : 'input');
+    if (opts.textarea) control.rows = 2;
+    else control.type = opts.type || 'text';
+    control.id = id;
+    control.value = value;
+    if (opts.max) control.maxLength = opts.max;
+    if (opts.placeholder) control.placeholder = opts.placeholder;
+    control.dataset.action = 'wait-field';
+    control.dataset.waitField = field;
+    const lab = make('label', '', label);
+    lab.htmlFor = id;
+    wrap.append(lab, control);
+    return wrap;
+  }
+
+  function waitSummary(wait, summary) {
+    const when = waitWhen(wait);
+    const stepsDone = wait.steps.filter((s) => s.done).length;
+    const extra = [
+      wait.place.trim() ? `📮 ${wait.place.trim()}` : '',
+      wait.waiter.trim() ? `🙋 ${wait.waiter.trim()}` : '',
+      wait.expectedAt && !wait.receivedAt && !when.remind ? `예상 ${dateUtil.formatKey(wait.expectedAt)}` : '',
+      wait.steps.length ? `할 일 ${stepsDone}/${wait.steps.length}` : '',
+      wait.memo.trim() ? '📝' : '',
+    ].filter(Boolean).join(' · ');
+    summary.replaceChildren(
+      make('span', 'wait-text', `⏳ ${wait.text}`),
+      make('span', `sched-when ${when.cls}`, when.text),
+    );
+    if (extra) summary.append(make('span', 'sched-extra', extra));
+  }
+
+  // 카드의 ⏳ 대기 묶음: 대기 목록 + [⏳ 대기 추가]. 대기가 없고 추가 폼도 닫혀 있으면 안 그린다
+  function renderWaits(quest) {
+    if (!quest.waits.length && !openEntries.has(`wn:${quest.id}`)) return null;
+    const box = make('div', 'waits');
+    const active = quest.waits.filter((w) => !w.receivedAt).length;
+    if (quest.waits.length) {
+      box.append(make('p', 'schedule-title', `⏳ 대기 ${active ? `${active}건 기다리는 중` : '— 모두 회신 받음'}${quest.waits.length > active ? ` · 회신 ${quest.waits.length - active}` : ''}`));
+    }
+    // 기다리는 것 먼저(예상일 순), 회신 받은 건 아래에 기록으로
+    const order = (w) => (w.receivedAt ? `1${w.receivedAt}` : `0${w.expectedAt || '9999'}`);
+    const list = make('ul', 'wait-list');
+    [...quest.waits].sort((a, b) => order(a).localeCompare(order(b))).forEach((wait) => {
+      const item = make('li', 'wait' + (wait.receivedAt ? ' done' : '') + (waitWhen(wait).remind ? ' remind' : ''));
+      item.dataset.waitId = wait.id;
+      const details = make('details', 'sched-detail wait-detail');
+      details.dataset.openKey = `w:${wait.id}`;
+      details.open = openEntries.has(details.dataset.openKey);
+      const summary = make('summary', 'sched-summary wait-summary');
+      waitSummary(wait, summary);
+
+      const p = `w-${wait.id}`;
+      const grid = make('div', 'wait-grid');
+      const dates = make('div', 'wait-field wf-dates');
+      const reqLab = make('label', '', '요청일');
+      const req = make('input', 'wait-date');
+      req.type = 'date';
+      req.id = `${p}-req`;
+      reqLab.htmlFor = req.id;
+      req.value = wait.requestedAt;
+      req.dataset.action = 'wait-field';
+      req.dataset.waitField = 'requestedAt';
+      const expLab = make('label', '', '예상일');
+      const exp = waitDateRow(wait.expectedAt, wait.requestedAt, 'wait-field', `${wait.text} 예상일`);
+      exp.querySelector('input').id = `${p}-exp`;
+      expLab.htmlFor = `${p}-exp`;
+      const clearExp = make('button', 'wait-quick', '없음');
+      clearExp.type = 'button';
+      clearExp.dataset.action = 'wait-clear-expected';
+      clearExp.title = '예상일 지우기';
+      exp.append(clearExp);
+      dates.append(reqLab, req, expLab, exp);
+      if (wait.receivedAt) {
+        const recLab = make('label', '', '회신일');
+        const rec = make('input', 'wait-date');
+        rec.type = 'date';
+        rec.id = `${p}-rec`;
+        recLab.htmlFor = rec.id;
+        rec.value = wait.receivedAt;
+        rec.dataset.action = 'wait-field';
+        rec.dataset.waitField = 'receivedAt';
+        dates.append(recLab, rec);
+      }
+      grid.append(
+        waitInput(`${p}-text`, '무엇을 기다리나', wait.text, 'text', { max: 100 }),
+        waitInput(`${p}-place`, '어디에 요청했나', wait.place, 'place', { max: 200, placeholder: '예: ○○향료' }),
+        waitInput(`${p}-waiter`, '다음에 기다리는 사람', wait.waiter, 'waiter', { max: 200, placeholder: '여러 명은 쉼표로' }),
+        dates,
+        waitInput(`${p}-memo`, '메모', wait.memo, 'memo', { textarea: true, max: 2000 }),
+      );
+
+      // 회신 뒤 할 일
+      const subList = make('ul', 'sched-steps');
+      wait.steps.forEach((step) => {
+        const s = make('li', 'sched-step wait-step' + (step.done ? ' done' : ''));
+        s.dataset.waitStepId = step.id;
+        s.append(
+          checkbox(step.done, `${step.text} 완료`, 'toggle-wait-step'),
+          make('span', 'step-text', step.text),
+          editButton(`${step.text} 수정`, 'edit-wait-step'),
+          deleteButton(`${step.text} 삭제`, 'delete-wait-step'),
+        );
+        subList.append(s);
+      });
+      const subForm = make('form', 'step-form sched-step-form');
+      subForm.dataset.action = 'add-wait-step';
+      subForm.autocomplete = 'off';
+      const subInput = make('input');
+      subInput.type = 'text';
+      subInput.maxLength = 100;
+      subInput.placeholder = '+ 회신 뒤 할 일 추가';
+      subInput.setAttribute('aria-label', `${wait.text} 회신 뒤 할 일 추가`);
+      subForm.append(subInput);
+
+      const actions = make('div', 'wait-actions');
+      const receive = make('button', 'wait-receive' + (wait.receivedAt ? ' undo' : ''), wait.receivedAt ? '↩ 회신 전으로 되돌리기' : '✓ 회신 받음');
+      receive.type = 'button';
+      receive.dataset.action = 'toggle-wait-received';
+      const remove = make('button', 'sched-remove', '대기 삭제');
+      remove.type = 'button';
+      remove.dataset.action = 'delete-wait';
+      actions.append(receive, remove);
+
+      const body = make('div', 'sched-body wait-body');
+      body.append(grid, make('p', 'sched-sub-title', '회신 뒤 할 일'), subList, subForm, actions);
+      details.append(summary, body);
+      item.append(details);
+      list.append(item);
+    });
+    box.append(list);
+
+    // 새 대기 추가 (접어 둔 작은 폼)
+    const add = make('details', 'wait-new');
+    add.dataset.openKey = `wn:${quest.id}`;
+    add.open = openEntries.has(add.dataset.openKey);
+    add.append(make('summary', '', '⏳ 대기 추가'));
+    const form = make('form', 'wait-form');
+    form.dataset.action = 'add-wait';
+    form.autocomplete = 'off';
+    const p = `wn-${quest.id}`;
+    const exp = make('div', 'wait-field wf-dates');
+    const expLab = make('label', '', '예상일 (선택)');
+    const row = waitDateRow('', null, null, '예상일');
+    row.querySelector('input').id = `${p}-exp`;
+    row.querySelector('input').name = 'expectedAt';
+    expLab.htmlFor = `${p}-exp`;
+    exp.append(expLab, row);
+    const field = (name, label, placeholder) => {
+      const wrap = make('div', `wait-field wf-${name}`);
+      const input = make('input');
+      input.type = 'text';
+      input.name = name;
+      input.id = `${p}-${name}`;
+      input.maxLength = name === 'text' ? 100 : 200;
+      input.placeholder = placeholder;
+      const lab = make('label', '', label);
+      lab.htmlFor = input.id;
+      wrap.append(lab, input);
+      return wrap;
+    };
+    const grid = make('div', 'wait-grid');
+    grid.append(
+      field('text', '무엇을 기다리나', '예: 향료사 매칭 회신, 안정도 4주'),
+      field('place', '어디에 요청했나', '예: ○○향료'),
+      field('waiter', '다음에 기다리는 사람', '여러 명은 쉼표로'),
+      exp,
+    );
+    const submit = make('button', 'pixel-btn wait-submit', '⏳ 대기 시작');
+    submit.type = 'submit';
+    form.append(grid, submit);
+    add.append(form);
+    box.append(add);
+    return box;
+  }
+
+  // 대기 글자·날짜를 고치는 동안: 입력창은 그대로 두고 요약 줄·리마인드·달력만 바꾼다
+  function refreshWait(quest, waitId) {
+    const wait = quest.waits.find((w) => w.id === waitId);
+    const item = document.querySelector(`.quest[data-id="${quest.id}"] .wait[data-wait-id="${waitId}"]`);
+    if (wait && item) {
+      waitSummary(wait, item.querySelector('.wait-summary'));
+      item.classList.toggle('remind', !!waitWhen(wait).remind);
+      item.querySelectorAll('.wait-quick[data-days]').forEach((b) => {
+        b.title = `요청일(${dateUtil.formatKey(wait.requestedAt)})로부터 ${b.textContent.slice(1)}`;
+      });
+    }
+    const all = store.getState().quests;
+    renderReminders(all);
+    renderCalendar(all);
+  }
+
+  // 보드 맨 위 🔔 리마인드 줄: 예상일이 오늘이거나 지난 대기만 (없으면 숨김)
+  function renderReminders(all) {
+    const due = dueWaits(all);
+    el.remind.hidden = !due.length;
+    if (!due.length) return;
+    const list = make('span', 'remind-list');
+    due.forEach(({ quest, wait }) => {
+      const btn = make('button', 'remind-item');
+      btn.type = 'button';
+      btn.dataset.action = 'goto-wait';
+      btn.dataset.questId = quest.id;
+      btn.dataset.waitId = wait.id;
+      const late = dateUtil.daysBetween(wait.expectedAt, dateUtil.key());
+      btn.append(
+        make('span', 'remind-text', wait.text),
+        make('span', 'remind-meta', [wait.place.trim(), late ? `${late}일 지남` : '오늘'].filter(Boolean).join(' · ')),
+      );
+      btn.title = `${quest.text} — 카드에서 열기`;
+      list.append(btn);
+    });
+    el.remind.replaceChildren(make('span', 'remind-title', `🔔 리마인드 ${due.length}건`), list);
+  }
+
   function renderStory(quest, day) {
     const done = quest.steps.filter((s) => s.done).length;
     const total = quest.steps.length;
@@ -1403,6 +1796,7 @@ const view = (() => {
     head.append(
       checkbox(quest.completed, `${quest.text} 퀘스트 완료`, 'toggle-quest'),
       title,
+      waitButton(quest),
       deleteButton(`${quest.text} 퀘스트 삭제`, 'delete-quest'),
     );
 
@@ -1449,6 +1843,8 @@ const view = (() => {
     if (line) li.append(line);
     li.append(meta, track, renderJournal(quest));
     if (quest.schedule.length) li.append(renderSchedule(quest));
+    const waits = renderWaits(quest);
+    if (waits) li.append(waits);
     li.append(steps);
     if (!quest.completed) li.append(form);
     if (quest.completed) {
@@ -1466,7 +1862,9 @@ const view = (() => {
     return colors;
   }
 
-  function renderCalendar(story) {
+  // all: 모든 퀘스트. 일정은 스토리 퀘스트, ⏳ 대기 예상일은 두 종류 모두에서 모은다
+  function renderCalendar(all) {
+    const story = all.filter((q) => q.type === 'story');
     const colors = questColors(story);
     const today = dateUtil.key();
 
@@ -1475,6 +1873,13 @@ const view = (() => {
     story.forEach((quest) => quest.schedule.forEach((entry) => {
       if (!byDate.has(entry.date)) byDate.set(entry.date, []);
       byDate.get(entry.date).push({ quest, entry });
+    }));
+    // 대기 예상일: { 'YYYY-MM-DD': [{ quest, wait }] }
+    const waitsByDate = new Map();
+    all.forEach((quest) => quest.waits.forEach((wait) => {
+      if (!wait.expectedAt) return;
+      if (!waitsByDate.has(wait.expectedAt)) waitsByDate.set(wait.expectedAt, []);
+      waitsByDate.get(wait.expectedAt).push({ quest, wait });
     }));
 
     const year = cal.month.getFullYear();
@@ -1488,6 +1893,7 @@ const view = (() => {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const key = dateUtil.key(d);
       const items = byDate.get(key) || [];
+      const dayWaits = waitsByDate.get(key) || [];
       const btn = make('button', 'cal-day');
       btn.type = 'button';
       btn.dataset.action = 'cal-pick';
@@ -1498,8 +1904,13 @@ const view = (() => {
       if (key === today) btn.classList.add('today');
       if (key === cal.selected) btn.classList.add('selected');
       btn.setAttribute('aria-pressed', String(key === cal.selected));
-      btn.setAttribute('aria-label', `${dateUtil.formatKey(key)}${items.length ? `, 할 일 ${items.length}개` : ''}`);
+      btn.setAttribute('aria-label', `${dateUtil.formatKey(key)}${items.length ? `, 할 일 ${items.length}개` : ''}${dayWaits.length ? `, 대기 ${dayWaits.length}개` : ''}`);
       btn.append(make('span', 'cal-num', String(d.getDate())));
+      if (dayWaits.length) {
+        // 대기 예상일: ⏳ 표시 (모두 회신 받았으면 흐리게)
+        const open = dayWaits.some((it) => !it.wait.receivedAt);
+        btn.append(make('span', 'cal-wait' + (open ? '' : ' done'), '⏳'));
+      }
       if (items.length) {
         // 일정이 있는 날엔 곰돌이 포셰트 얼굴. 털색은 퀘스트 색, 여러 퀘스트면 겹쳐서 최대 3마리
         const bears = make('span', 'cal-bears');
@@ -1539,8 +1950,29 @@ const view = (() => {
       li.append(btn);
       return li;
     }));
-    el.calEmpty.hidden = items.length > 0;
-    el.calEmpty.textContent = story.length
+    // 그날이 예상일인 대기 (누르면 카드의 그 대기로 이동)
+    const selWaits = waitsByDate.get(cal.selected) || [];
+    el.calEntries.append(...selWaits.map(({ quest, wait }) => {
+      const li = make('li', 'cal-entry cal-wait-entry' + (wait.receivedAt ? ' done' : ''));
+      const btn = make('button', 'cal-entry-btn');
+      btn.type = 'button';
+      btn.dataset.action = 'goto-wait';
+      btn.dataset.questId = quest.id;
+      btn.dataset.waitId = wait.id;
+      const when = waitWhen(wait, today);
+      const line = make('span', 'cal-entry-line');
+      line.append(make('span', 'entry-text', `⏳ ${wait.text}`), make('span', `sched-when ${when.cls}`, when.text));
+      const tag = make('span', 'entry-quest', quest.text);
+      tag.style.setProperty('--quest', colors.get(quest.id) || 'var(--line)');
+      btn.append(line, tag);
+      const extra = [wait.place.trim() && `📮 ${wait.place.trim()}`, wait.waiter.trim() && `🙋 ${wait.waiter.trim()}`].filter(Boolean);
+      if (extra.length) btn.append(make('span', 'cal-entry-extra', extra.join(' · ')));
+      btn.setAttribute('aria-label', `대기: ${wait.text} (${when.text}) — 카드에서 열기`);
+      li.append(btn);
+      return li;
+    }));
+    el.calEmpty.hidden = items.length + selWaits.length > 0;
+    el.calEmpty.textContent = story.length || selWaits.length
       ? '이 날 기록된 할 일이 없어요.'
       : '스토리 퀘스트를 먼저 수주하면 날짜별 할 일을 기록할 수 있어요.';
 
@@ -1616,7 +2048,8 @@ const view = (() => {
     el.storyEmpty.hidden = story.length > 0;
     el.storyEmpty.textContent = isToday ? '아직 시작한 스토리 퀘스트가 없어요.' : '이 날 진행 중인 스토리 퀘스트가 없어요.';
     // 달력은 끝난 퀘스트의 일정까지 전부 보여 준다 (중요한 날짜는 사라지지 않게)
-    renderCalendar(state.quests.filter((q) => q.type === 'story'));
+    renderCalendar(state.quests);
+    renderReminders(state.quests);
   }
 
   return {
@@ -1632,6 +2065,8 @@ const view = (() => {
     setEntryOpen(id, open) { if (open) openEntries.add(id); else openEntries.delete(id); },
     journalFields,
     refreshJournalMeta,
+    refreshWait,
+    addDays,
   };
 })();
 
@@ -1986,6 +2421,13 @@ const search = (() => {
       list.push({ label: `${when} 일정 메모`, text: e.memo, entryId: e.id });
       e.steps.forEach((s) => list.push({ label: `${when} 일정 세부 퀘스트`, text: s.text, entryId: e.id }));
     });
+    q.waits.forEach((w) => {
+      list.push({ label: '⏳ 대기', text: w.text, waitId: w.id });
+      list.push({ label: '⏳ 대기 요청처', text: w.place, waitId: w.id });
+      list.push({ label: '⏳ 대기 기다리는 사람', text: w.waiter, waitId: w.id });
+      list.push({ label: '⏳ 대기 메모', text: w.memo, waitId: w.id });
+      w.steps.forEach((s) => list.push({ label: '⏳ 회신 뒤 할 일', text: s.text, waitId: w.id }));
+    });
     return list.filter((f) => f.text && f.text.trim());
   }
 
@@ -2317,14 +2759,16 @@ const sync = (() => {
     }
   }
 
+  // 브라우저 저장 모드면 true 를 돌려준다 (백업 버튼은 그때만 보인다)
   async function start() {
     let res;
     try {
       res = await fetch('/api/session', { cache: 'no-store', credentials: 'same-origin' });
     } catch {
-      return; // 파일로 연 경우 등 → 브라우저 저장 모드
+      return true; // 파일로 연 경우 등 → 브라우저 저장 모드
     }
-    if (!res.ok || !(res.headers.get('content-type') || '').includes('json')) return;
+    // 404 = python 서버로 열었거나 DB 설정 없이 배포한 '로컬 저장 버전'
+    if (!res.ok || !(res.headers.get('content-type') || '').includes('json')) return true;
     const { authenticated } = await res.json();
     el.row.hidden = false;
     storage.onSave(schedule);
@@ -2429,7 +2873,22 @@ const sync = (() => {
       stepId: target.closest('.step')?.dataset.stepId,
       entryId: target.closest('.sched')?.dataset.entryId,
       schedStepId: target.closest('.sched-step')?.dataset.schedStepId,
+      waitId: target.closest('.wait')?.dataset.waitId,
+      waitStepId: target.closest('.wait-step')?.dataset.waitStepId,
     };
+  }
+
+  const findQuest = (id) => store.getState().quests.find((q) => q.id === id);
+
+  // 대기 칸을 고친 뒤: 저장만 하고 요약 줄·리마인드·달력만 다시 그린다 (입력 중 커서 유지)
+  function saveWaitField(target, live) {
+    const { questId, waitId } = ids(target);
+    const field = target.dataset.waitField;
+    const ok = store.setWaitField(questId, waitId, field, target.value, true);
+    // 비우면 안 되는 칸(이름·요청일·회신일)을 비웠으면 다 고친 뒤 원래 값으로 되돌린다
+    if (!ok) { if (!live) view.render(store.getState()); return; }
+    const quest = findQuest(questId);
+    if (quest) view.refreshWait(quest, waitId);
   }
 
   board.addEventListener('change', (e) => {
@@ -2439,6 +2898,9 @@ const sync = (() => {
     if (action === 'toggle-step') store.toggleStep(questId, stepId);
     if (action === 'toggle-entry') store.toggleEntry(questId, entryId);
     if (action === 'toggle-entry-step') store.toggleEntryStep(questId, entryId, schedStepId);
+    if (action === 'toggle-wait-step') store.toggleWaitStep(questId, ids(e.target).waitId, ids(e.target).waitStepId);
+    // 대기 날짜는 고른 즉시, 글자 칸은 다 쓰고 나갈 때 한 번 더 확인
+    if (action === 'wait-field') saveWaitField(e.target, false);
     // 구분 선택은 바로 화면에 반영
     if (action === 'journal-field' && e.target.tagName === 'SELECT') {
       store.setQuestField(questId, e.target.dataset.field, e.target.value);
@@ -2450,6 +2912,7 @@ const sync = (() => {
     const action = e.target.dataset.action;
     const { questId, entryId } = ids(e.target);
     if (action === 'entry-memo') store.setEntryMemo(questId, entryId, e.target.value);
+    if (action === 'wait-field' && e.target.type !== 'date') saveWaitField(e.target, true);
     if (action === 'journal-field' && e.target.tagName !== 'SELECT') {
       store.setQuestField(questId, e.target.dataset.field, e.target.value, true);
       const quest = store.getState().quests.find((q) => q.id === questId);
@@ -2516,6 +2979,7 @@ const sync = (() => {
       btn.className = 'search-hit';
       btn.dataset.questId = quest.id;
       if (hit.entryId) btn.dataset.entryId = hit.entryId;
+      if (hit.waitId) btn.dataset.waitId = hit.waitId;
 
       const title = document.createElement('span');
       title.className = 'search-title';
@@ -2564,7 +3028,7 @@ const sync = (() => {
     const hit = e.target.closest('.search-hit');
     if (!hit) return;
     searchResults.hidden = true;
-    reveal(hit.dataset.questId, hit.dataset.entryId);
+    reveal(hit.dataset.questId, hit.dataset.entryId, false, hit.dataset.waitId);
   });
   // 검색창 바깥을 누르면 결과를 닫는다
   document.addEventListener('click', (e) => {
@@ -2585,7 +3049,7 @@ const sync = (() => {
 
   // 퀘스트(와 그 일정)를 찾아가 보여 준다.
   // 지금 보는 날짜의 보드에 없으면 그 퀘스트가 있던 날(끝낸 날, 아니면 오늘)로 이동한다.
-  function reveal(questId, entryId, keepDay = false) {
+  function reveal(questId, entryId, keepDay = false, waitId = null) {
     const quest = store.getState().quests.find((q) => q.id === questId);
     if (!quest) return;
     if (!keepDay || !daybook.on(quest, view.currentDay())) {
@@ -2594,10 +3058,11 @@ const sync = (() => {
         : created > dateUtil.key() ? created : null);
     }
     if (entryId) view.setEntryOpen(entryId, true);
+    if (waitId) view.setEntryOpen(`w:${waitId}`, true);
     view.render(store.getState());
-    const item = entryId
-      ? board.querySelector(`.sched[data-entry-id="${entryId}"]`)
-      : board.querySelector(`.quest[data-id="${questId}"]`);
+    const item = entryId ? board.querySelector(`.sched[data-entry-id="${entryId}"]`)
+      : waitId ? board.querySelector(`.wait[data-wait-id="${waitId}"]`)
+        : board.querySelector(`.quest[data-id="${questId}"]`);
     if (!item) return;
     item.scrollIntoView({ behavior: 'smooth', block: 'center' });
     (item.querySelector('summary') || item).focus?.({ preventScroll: true });
@@ -2610,7 +3075,7 @@ const sync = (() => {
     const daily = item.matches('.quest.daily');
     const span = item.querySelector(daily ? ':scope > .quest-body > .quest-text' : ':scope > .step-text');
     if (!span) return;
-    const { questId, stepId, entryId, schedStepId } = ids(item);
+    const { questId, stepId, entryId, schedStepId, waitId, waitStepId } = ids(item);
     const input = document.createElement('input');
     input.className = 'step-edit';
     input.type = 'text';
@@ -2627,6 +3092,7 @@ const sync = (() => {
       const text = input.value;
       const changed = save && text.trim() && text.trim() !== span.textContent;
       if (changed && daily) store.renameQuest(questId, text);
+      else if (changed && waitStepId) store.renameWaitStep(questId, waitId, waitStepId, text);
       else if (changed && schedStepId) store.renameEntryStep(questId, entryId, schedStepId, text);
       else if (changed) store.renameStep(questId, stepId, text);
       else view.render(store.getState());
@@ -2639,6 +3105,52 @@ const sync = (() => {
     input.addEventListener('blur', () => finish(true));
   }
 
+  // ⏳ 대기 버튼들
+  function waitAction(action, btn) {
+    const { questId, waitId, waitStepId } = ids(btn);
+    if (action === 'open-wait-form') {
+      view.setEntryOpen(`wn:${questId}`, true);
+      view.render(store.getState());
+      const form = board.querySelector(`.quest[data-id="${questId}"] .wait-form`);
+      form?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      form?.querySelector('input[name="text"]')?.focus({ preventScroll: true });
+    } else if (action === 'wait-quick') {
+      const n = Number(btn.dataset.days);
+      const form = btn.closest('.wait-form');
+      if (form) {
+        // 새 대기: 오늘(보고 있는 날)로부터
+        form.querySelector('input[name="expectedAt"]').value = view.addDays(view.currentDay(), n);
+      } else {
+        const wait = findQuest(questId)?.waits.find((w) => w.id === waitId);
+        if (wait) store.setWaitField(questId, waitId, 'expectedAt', view.addDays(wait.requestedAt, n));
+      }
+    } else if (action === 'wait-clear-expected') {
+      store.setWaitField(questId, waitId, 'expectedAt', '');
+    } else if (action === 'toggle-wait-received') {
+      store.toggleWaitReceived(questId, waitId, view.currentDay());
+    } else if (action === 'delete-wait') {
+      // 기록이 사라지니 한 번 더 눌러야 지워진다
+      if (btn.dataset.armed !== 'true') {
+        btn.dataset.armed = 'true';
+        btn.textContent = '한 번 더 누르면 삭제돼요';
+        setTimeout(() => { btn.dataset.armed = 'false'; btn.textContent = '대기 삭제'; }, 3000);
+        return true;
+      }
+      store.deleteWait(questId, waitId);
+    } else if (action === 'delete-wait-step') {
+      store.deleteWaitStep(questId, waitId, waitStepId);
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  // 머리글의 🔔 리마인드 줄: 누르면 그 대기로 이동
+  document.getElementById('remind').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action="goto-wait"]');
+    if (btn) reveal(btn.dataset.questId, null, true, btn.dataset.waitId);
+  });
+
   board.addEventListener('dblclick', (e) => {
     const text = e.target.closest('.step-text, .quest.daily .quest-text');
     const item = text?.closest('.step, .sched-step, .quest.daily');
@@ -2649,10 +3161,12 @@ const sync = (() => {
     const btn = e.target.closest('button[data-action]');
     if (!btn) return;
     const action = btn.dataset.action;
-    const editing = { 'edit-quest': '.quest', 'edit-step': '.step', 'edit-entry-step': '.sched-step' }[action];
+    const editing = { 'edit-quest': '.quest', 'edit-step': '.step', 'edit-entry-step': '.sched-step', 'edit-wait-step': '.wait-step' }[action];
     if (editing) return startEdit(btn.closest(editing));
     if (calendarAction(action, btn)) return;
     if (action === 'goto-entry') return reveal(btn.dataset.questId, btn.dataset.entryId, true);
+    if (action === 'goto-wait') return reveal(btn.dataset.questId, null, true, btn.dataset.waitId);
+    if (waitAction(action, btn)) return;
     if (action === 'go-day') {
       view.setDay(btn.dataset.date);
       view.render(store.getState());
@@ -2689,6 +3203,29 @@ const sync = (() => {
       input.focus();
       return;
     }
+    if (e.target.dataset.action === 'add-wait') {
+      e.preventDefault();
+      const { questId } = ids(e.target);
+      const val = (name) => e.target.querySelector(`[name="${name}"]`).value;
+      const id = store.addWait(questId, {
+        text: val('text'), place: val('place'), waiter: val('waiter'), expectedAt: val('expectedAt'),
+      }, view.currentDay());
+      if (!id) { shake(e.target); e.target.querySelector('[name="text"]').focus(); return; }
+      view.setEntryOpen(`wn:${questId}`, false);
+      view.render(store.getState());
+      return;
+    }
+    if (e.target.dataset.action === 'add-wait-step') {
+      e.preventDefault();
+      const { questId, waitId } = ids(e.target);
+      const input = e.target.querySelector('input');
+      if (store.addWaitStep(questId, waitId, input.value)) {
+        board.querySelector(`.wait[data-wait-id="${waitId}"] .sched-step-form input`)?.focus();
+      } else {
+        shake(e.target);
+      }
+      return;
+    }
     if (e.target.dataset.action === 'add-entry-step') {
       e.preventDefault();
       const { questId, entryId } = ids(e.target);
@@ -2723,13 +3260,64 @@ const sync = (() => {
   document.getElementById('clear-icon').append(pixel.svg('star', 16));
   document.querySelectorAll('[data-icon]').forEach((slot) => slot.append(pixel.svg(slot.dataset.icon, 14)));
 
+  // 브라우저 저장 모드의 백업: 퀘스트 전체를 JSON 파일로 저장 / 불러와 통째로 바꾸기
+  const backup = (() => {
+    const LAST_KEY = `${storage.KEY}.lastBackup`;
+    const box = document.getElementById('backup');
+    const file = document.getElementById('backup-file');
+    const status = document.getElementById('backup-status');
+
+    function showLast() {
+      let last = null;
+      try { last = localStorage.getItem(LAST_KEY); } catch {}
+      status.textContent = last ? `마지막 백업: ${dateUtil.formatKey(last)}` : '아직 백업한 적이 없어요';
+    }
+
+    document.getElementById('backup-save').addEventListener('click', () => {
+      const today = dateUtil.key();
+      const data = { app: 'quest-board', version: 1, savedAt: new Date().toISOString(), quests: store.getState().quests };
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+      link.download = `노동게시판_백업_${today}.json`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      try { localStorage.setItem(LAST_KEY, today); } catch {}
+      showLast();
+    });
+
+    document.getElementById('backup-load').addEventListener('click', () => file.click());
+    file.addEventListener('change', async () => {
+      const picked = file.files[0];
+      file.value = '';
+      if (!picked) return;
+      let quests;
+      try {
+        const data = JSON.parse(await picked.text());
+        quests = Array.isArray(data) ? data : data.quests;
+        if (!Array.isArray(quests) || quests.some((q) => !q || typeof q.id !== 'string' || typeof q.text !== 'string')) throw new Error();
+      } catch {
+        status.textContent = '⚠ 노동 게시판 백업 파일이 아니에요';
+        return;
+      }
+      const now = store.getState().quests.length;
+      if (!confirm(`지금 보드(퀘스트 ${now}개)를 백업 파일의 퀘스트 ${quests.length}개로 바꿀까요?\n지금 내용은 브라우저에 한 번 더 보관해 둬요.`)) return;
+      storage.backup(store.getState().quests, 'before-import');
+      store.replaceAll(quests);
+      status.textContent = `✓ 퀘스트 ${quests.length}개를 불러왔어요`;
+    });
+
+    return { show() { box.hidden = false; showLast(); } };
+  })();
+
   theme.mount(document.getElementById('theme-picker'));
   critters.mount(document.getElementById('stage'));
   store.subscribe(view.render);
   store.subscribe(critters.update);
   view.render(store.getState());
   critters.update(store.getState());
-  sync.start();
+  sync.start().then((local) => { if (local) backup.show(); });
 
   // 마감 지남·D-day·오늘 표시가 시간이 흐르면서 바뀌도록 1분마다 다시 그린다
   // (카드 안 입력창에 쓰는 중이면 글이 날아가지 않게 건너뛴다)

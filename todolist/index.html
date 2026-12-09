@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>오늘의 할일</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/galmuri@2.40.3/dist/galmuri.css">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
   <!-- DB 모드의 문: 로그인 / 불러오는 중 (app.js 의 sync) -->
@@ -52,6 +52,8 @@
         <span id="past-banner-text"></span>
         <button type="button" class="day-btn" data-day="today">오늘로 돌아가기</button>
       </p>
+      <!-- 🔔 리마인드: 예상일이 오늘이거나 지난 ⏳ 대기 (없으면 숨김) -->
+      <div id="remind" class="remind" role="status" hidden></div>
 
       <!-- 업무 이력 검색: 퀘스트 내용, 일지 정보, 세부 목표, 일정·메모까지 -->
       <div class="search">
@@ -64,6 +66,14 @@
       <div class="export">
         <button type="button" id="export-btn" class="pixel-btn export-btn">📥 이 날 일지 엑셀로 받기</button>
         <span id="export-status" class="export-status" role="status"></span>
+      </div>
+
+      <!-- 브라우저 저장 모드일 때만 보인다: 브라우저 기록을 지우면 데이터가 사라지니 파일로 백업 -->
+      <div id="backup" class="export backup" hidden>
+        <button type="button" id="backup-save" class="day-btn">💾 백업 파일로 저장</button>
+        <button type="button" id="backup-load" class="day-btn">📂 백업 불러오기</button>
+        <input type="file" id="backup-file" accept=".json,application/json" hidden>
+        <span id="backup-status" class="export-status" role="status"></span>
       </div>
     </header>
 
@@ -184,6 +194,6 @@
     </div>
   </main>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

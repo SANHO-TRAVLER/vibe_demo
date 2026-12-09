@@ -1674,3 +1674,136 @@ button, input { font: inherit; color: inherit; }
 .quest.daily .quest-text { cursor: text; }
 .quest-body .step-edit { flex: 1 1 100%; min-height: 34px; }
 .quest.daily > .icon-btn + .icon-btn { margin-left: -12px; }
+
+/* 브라우저 저장 모드 백업 (동료용 로컬 저장 버전) */
+.backup { margin-top: 6px; }
+.backup .day-btn { font-size: 12px; }
+
+/* ---------- ⏳ 대기: 요청하고 회신 기다리는 일 ---------- */
+/* 카드의 ⏳ 버튼: 기다리는 대기가 있으면 늘 보이고 숫자가 붙는다 */
+.wait-btn {
+  flex: none;
+  padding: 1px 6px;
+  border: 2px solid var(--line);
+  background: var(--surface);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wait-btn:hover, .wait-btn:focus-visible { border-color: var(--ink); background: var(--yellow); color: var(--text); }
+.wait-btn.has { border-color: #e0b13a; background: #fff3c4; color: var(--text); }
+
+.waits {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 2px solid var(--line);
+  border-left: 4px solid var(--yellow);
+  background: var(--paper);
+}
+.quest.daily > .waits { flex-basis: 100%; margin: 0 0 10px 30px; }
+
+.wait-list { margin: 0; padding: 0; list-style: none; }
+.wait { padding: 2px 0; border-bottom: 2px dashed var(--line); }
+.wait:last-child { border-bottom: 0; }
+.wait.flash { animation: flash 1.2s steps(4); }
+.wait-text { min-width: 0; overflow-wrap: anywhere; }
+.wait.done .wait-text { color: var(--text-muted); }
+.wait.remind .wait-text { font-weight: bold; }
+
+.wait-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 8px;
+  margin-bottom: 8px;
+}
+.wf-text, .wf-memo, .wf-dates { grid-column: 1 / -1; }
+.wait-field { min-width: 0; }
+.wait-field label { display: block; font-size: 11px; color: var(--text-muted); }
+.wait-field input[type="text"],
+.wait-field textarea,
+.wait-date {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 6px;
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.wait-field textarea { padding: 4px 6px; resize: vertical; }
+.wait-field input:focus, .wait-field textarea:focus { outline: none; background: var(--sky-soft); }
+.wf-dates .wait-date { display: inline-block; width: auto; }
+.wf-dates label + .wait-date, .wf-dates label + .wait-date-row { margin-bottom: 4px; }
+
+.wait-date-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.wait-quick {
+  padding: 2px 6px;
+  border: 2px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.wait-quick:hover { border-color: var(--ink); background: var(--yellow); }
+
+.wait-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.wait-actions .sched-remove { margin-top: 0; }
+.wait-receive {
+  padding: 3px 10px;
+  border: 2px solid var(--green-dark);
+  background: var(--green-soft);
+  color: var(--green-dark);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.wait-receive.undo { border-color: var(--line); background: transparent; color: var(--text-muted); }
+
+/* 새 대기 추가 폼 */
+.wait-new { margin-top: 6px; }
+.wait-new > summary { font-size: 12px; color: var(--text-muted); cursor: pointer; }
+.wait-new[open] { padding: 6px 8px; border: 2px dashed var(--line); background: var(--surface); }
+.wait-form { margin-top: 6px; }
+.wait-submit { font-size: 12px; padding: 4px 12px; }
+.quest.completed .wait-new { display: none; }
+
+/* 달력의 ⏳ 예상일 표시 */
+.cal-wait { position: absolute; top: 1px; right: 2px; font-size: 10px; line-height: 1; }
+.cal-wait.done { opacity: .35; }
+
+/* 머리글의 🔔 리마인드 줄 */
+.remind {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 10px 0 0;
+  padding: 6px 10px;
+  border: 2px solid var(--pink-dark);
+  background: var(--pink-soft);
+  font-size: 12px;
+  text-align: left;
+}
+.remind[hidden] { display: none; }
+.remind-title { color: var(--pink-dark); font-weight: bold; white-space: nowrap; }
+.remind-list { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.remind-item {
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 2px 8px;
+  border: 2px solid var(--pink-dark);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.remind-item:hover { background: var(--yellow); }
+.remind-meta { font-size: 11px; color: var(--pink-dark); }
