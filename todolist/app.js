@@ -39,6 +39,15 @@ const storage = (() => {
           expectedAt: isDay(w.expectedAt) ? w.expectedAt : '',
           receivedAt: isDay(w.receivedAt) ? w.receivedAt : null,
           steps: Array.isArray(w.steps) ? w.steps : [],
+          // 🔔 리마인드 기록: 언제 다시 물어봤고, 새 예상일은 언제인지
+          reminders: Array.isArray(w.reminders)
+            ? w.reminders.filter((r) => r && isDay(r.date)).map((r) => ({
+              id: String(r.id),
+              date: r.date,
+              expectedAt: isDay(r.expectedAt) ? r.expectedAt : '',
+              note: typeof r.note === 'string' ? r.note : '',
+            }))
+            : [],
         }))
         : [],
     };
@@ -1128,6 +1137,7 @@ const store = (() => {
         expectedAt: DAY.test(fields.expectedAt) ? fields.expectedAt : '',
         receivedAt: null,
         steps: [],
+        reminders: [],
       };
       quest.waits.push(wait);
       commit();
@@ -1173,6 +1183,38 @@ const store = (() => {
       quest.waits = quest.waits.filter((w) => w.id !== waitId);
       commit();
     },
+    // 🔔 리마인드 기록: 리마인드한 날 + 새 예상일(있으면 대기 예상일도 바꾼다) + 한 줄 메모
+    addReminder(questId, waitId, fields, day = dateUtil.key()) {
+      const wait = findWait(questId, waitId);
+      if (!wait) return false;
+      const expectedAt = DAY.test(fields.expectedAt) ? fields.expectedAt : '';
+      wait.reminders.push({ id: newId(), date: day, expectedAt, note: String(fields.note ?? '').trim().slice(0, 200) });
+      if (expectedAt) wait.expectedAt = expectedAt;
+      commit();
+      return true;
+    },
+    setReminderField(questId, waitId, reminderId, field, value, silent = false) {
+      const wait = findWait(questId, waitId);
+      const rem = wait?.reminders.find((r) => r.id === reminderId);
+      if (!rem) return false;
+      const v = String(value);
+      if (field === 'note') rem.note = v.slice(0, 200);
+      else if (field === 'date') { if (!DAY.test(v)) return false; rem.date = v; }
+      else if (field === 'expectedAt') {
+        rem.expectedAt = DAY.test(v) ? v : '';
+        // 마지막 리마인드의 새 예상일을 고치면 대기 예상일도 따라간다
+        if (rem.expectedAt && rem === wait.reminders[wait.reminders.length - 1]) wait.expectedAt = rem.expectedAt;
+      } else return false;
+      if (silent) storage.save(state.quests);
+      else commit();
+      return true;
+    },
+    deleteReminder(questId, waitId, reminderId) {
+      const wait = findWait(questId, waitId);
+      if (!wait) return;
+      wait.reminders = wait.reminders.filter((r) => r.id !== reminderId);
+      commit();
+    },
     // 회신 뒤 할 일
     addWaitStep(questId, waitId, text) {
       const wait = findWait(questId, waitId);
@@ -1207,10 +1249,13 @@ const store = (() => {
   return {
     getState: () => state,
     subscribe: (fn) => listeners.push(fn),
-    // DB 에서 받아 온 목록으로 통째로 바꾼다 (다른 컴퓨터에서 고친 내용 반영)
-    replaceAll(quests) {
+    // 목록을 통째로 바꾼다 (DB 에서 받아 온 내용, 다른 탭에서 고친 내용, 백업 불러오기)
+    // background: 사용자가 한 일이 아니라 바깥에서 온 변경 → 쓰는 중이면 화면은 나중에 다시 그린다
+    // save: false 면 브라우저 사본은 이미 같은 내용이라 다시 저장하지 않는다
+    replaceAll(quests, { background = false, save = true } = {}) {
       state.quests = quests.map(storage.normalize);
-      commit();
+      if (save) storage.save(state.quests);
+      listeners.forEach((fn) => fn(state, { background }));
     },
     ...actions,
   };
@@ -1255,6 +1300,15 @@ const view = (() => {
 
   // 카드에서 펼쳐 둔 일정·일지 정보 (다시 그려도 펼침 상태 유지, 저장하지 않음)
   const openEntries = new Set();
+  // 접어 둔 ⏳ 대기 묶음 (퀘스트 id). 새로고침해도 남도록 브라우저에 저장
+  const FOLD_KEY = 'todayTodo.v1.waitsFolded';
+  const foldedWaits = new Set((() => {
+    try { return JSON.parse(localStorage.getItem(FOLD_KEY) || '[]'); } catch { return []; }
+  })());
+  function setWaitsOpen(questId, open) {
+    if (open) foldedWaits.delete(questId); else foldedWaits.add(questId);
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify([...foldedWaits])); } catch {}
+  }
 
   // 달력 화면 상태 (저장하지 않음)
   const cal = {
@@ -1485,6 +1539,7 @@ const view = (() => {
       subInput.type = 'text';
       subInput.maxLength = 100;
       subInput.placeholder = '+ 세부 퀘스트 추가';
+      draft(subInput, `es:${entry.id}`);
       subInput.setAttribute('aria-label', `${entry.text}에 세부 퀘스트 추가`);
       subForm.append(subInput);
 
@@ -1589,6 +1644,7 @@ const view = (() => {
       wait.place.trim() ? `📮 ${wait.place.trim()}` : '',
       wait.waiter.trim() ? `🙋 ${wait.waiter.trim()}` : '',
       wait.expectedAt && !wait.receivedAt && !when.remind ? `예상 ${dateUtil.formatKey(wait.expectedAt)}` : '',
+      wait.reminders.length ? `🔔 리마인드 ${wait.reminders.length}회` : '',
       wait.steps.length ? `할 일 ${stepsDone}/${wait.steps.length}` : '',
       wait.memo.trim() ? '📝' : '',
     ].filter(Boolean).join(' · ');
@@ -1599,14 +1655,86 @@ const view = (() => {
     if (extra) summary.append(make('span', 'sched-extra', extra));
   }
 
+  // 🔔 리마인드 기록 목록 (모든 칸을 그 자리에서 고친다) + [🔔 리마인드했어요] 입력 줄
+  function renderReminderLog(wait) {
+    const box = make('div', 'reminders');
+    box.append(make('p', 'sched-sub-title', `🔔 리마인드 기록${wait.reminders.length ? ` ${wait.reminders.length}회` : ''}`));
+    const list = make('ul', 'reminder-list');
+    [...wait.reminders].sort((a, b) => a.date.localeCompare(b.date)).forEach((rem) => {
+      const li = make('li', 'reminder');
+      li.dataset.reminderId = rem.id;
+      const input = (type, field, value, label, cls) => {
+        const c = make('input', cls);
+        c.type = type;
+        c.value = value;
+        c.dataset.action = 'reminder-field';
+        c.dataset.remField = field;
+        c.setAttribute('aria-label', label);
+        if (type === 'text') { c.maxLength = 200; c.placeholder = '메모 (어떻게 리마인드했는지, 언제 준다고 했는지)'; }
+        return c;
+      };
+      li.append(
+        input('date', 'date', rem.date, '리마인드한 날', 'wait-date rem-date'),
+        input('text', 'note', rem.note, '리마인드 메모', 'rem-note'),
+        make('span', 'rem-arrow', '→ 예상'),
+        input('date', 'expectedAt', rem.expectedAt, '새 예상일', 'wait-date rem-date'),
+        deleteButton('리마인드 기록 삭제', 'delete-reminder'),
+      );
+      list.append(li);
+    });
+    box.append(list);
+
+    const add = make('details', 'remind-new');
+    add.dataset.openKey = `rf:${wait.id}`;
+    add.open = openEntries.has(add.dataset.openKey);
+    add.append(make('summary', '', '🔔 리마인드했어요'));
+    const form = make('form', 'remind-form');
+    form.dataset.action = 'add-reminder';
+    form.autocomplete = 'off';
+    const expLab = make('label', '', '새 예상일 (오늘로부터)');
+    const row = waitDateRow('', null, null, '새 예상일');
+    const exp = row.querySelector('input');
+    exp.name = 'expectedAt';
+    exp.id = `rf-${wait.id}-exp`;
+    expLab.htmlFor = exp.id;
+    draft(exp, `rf:${wait.id}:expectedAt`);
+    const noteLab = make('label', '', '메모 (선택)');
+    const note = make('input', 'rem-note');
+    note.type = 'text';
+    note.name = 'note';
+    note.id = `rf-${wait.id}-note`;
+    noteLab.htmlFor = note.id;
+    note.maxLength = 200;
+    note.placeholder = '예: 메일로 재요청, 다음 주 화요일에 준다고 함';
+    draft(note, `rf:${wait.id}:note`);
+    const submit = make('button', 'pixel-btn wait-submit', '기록');
+    submit.type = 'submit';
+    form.append(expLab, row, noteLab, note, submit);
+    add.append(form);
+    box.append(add);
+    return box;
+  }
+
+  // 대기 묶음 제목: 기다리는 수 · 회신 수 · 리마인드할 수
+  function waitsHead(quest, head) {
+    const active = quest.waits.filter((w) => !w.receivedAt).length;
+    const due = quest.waits.filter((w) => waitWhen(w).remind).length;
+    head.replaceChildren(make('span', '', quest.waits.length
+      ? `⏳ 대기 ${active ? `${active}건 기다리는 중` : '— 모두 회신 받음'}${quest.waits.length > active ? ` · 회신 ${quest.waits.length - active}` : ''}`
+      : '⏳ 대기'));
+    if (due) head.append(make('span', 'sched-when overdue', `🔔 ${due}`));
+  }
+
   // 카드의 ⏳ 대기 묶음: 대기 목록 + [⏳ 대기 추가]. 대기가 없고 추가 폼도 닫혀 있으면 안 그린다
   function renderWaits(quest) {
     if (!quest.waits.length && !openEntries.has(`wn:${quest.id}`)) return null;
-    const box = make('div', 'waits');
-    const active = quest.waits.filter((w) => !w.receivedAt).length;
-    if (quest.waits.length) {
-      box.append(make('p', 'schedule-title', `⏳ 대기 ${active ? `${active}건 기다리는 중` : '— 모두 회신 받음'}${quest.waits.length > active ? ` · 회신 ${quest.waits.length - active}` : ''}`));
-    }
+    // 접고 펴는 묶음. 접은 상태는 브라우저에 기억한다 (접혀 있어도 리마인드할 게 있으면 제목에 🔔)
+    const box = make('details', 'waits');
+    box.dataset.openKey = `wl:${quest.id}`;
+    box.open = !foldedWaits.has(quest.id);
+    const head = make('summary', 'waits-summary');
+    waitsHead(quest, head);
+    box.append(head);
     // 기다리는 것 먼저(예상일 순), 회신 받은 건 아래에 기록으로
     const order = (w) => (w.receivedAt ? `1${w.receivedAt}` : `0${w.expectedAt || '9999'}`);
     const list = make('ul', 'wait-list');
@@ -1679,6 +1807,7 @@ const view = (() => {
       subInput.type = 'text';
       subInput.maxLength = 100;
       subInput.placeholder = '+ 회신 뒤 할 일 추가';
+      draft(subInput, `ws:${wait.id}`);
       subInput.setAttribute('aria-label', `${wait.text} 회신 뒤 할 일 추가`);
       subForm.append(subInput);
 
@@ -1692,7 +1821,7 @@ const view = (() => {
       actions.append(receive, remove);
 
       const body = make('div', 'sched-body wait-body');
-      body.append(grid, make('p', 'sched-sub-title', '회신 뒤 할 일'), subList, subForm, actions);
+      body.append(grid, renderReminderLog(wait), make('p', 'sched-sub-title', '회신 뒤 할 일'), subList, subForm, actions);
       details.append(summary, body);
       item.append(details);
       list.append(item);
@@ -1713,6 +1842,7 @@ const view = (() => {
     const row = waitDateRow('', null, null, '예상일');
     row.querySelector('input').id = `${p}-exp`;
     row.querySelector('input').name = 'expectedAt';
+    draft(row.querySelector('input'), `wn:${quest.id}:expectedAt`);
     expLab.htmlFor = `${p}-exp`;
     exp.append(expLab, row);
     const field = (name, label, placeholder) => {
@@ -1723,6 +1853,7 @@ const view = (() => {
       input.id = `${p}-${name}`;
       input.maxLength = name === 'text' ? 100 : 200;
       input.placeholder = placeholder;
+      draft(input, `wn:${quest.id}:${name}`);
       const lab = make('label', '', label);
       lab.htmlFor = input.id;
       wrap.append(lab, input);
@@ -1750,6 +1881,10 @@ const view = (() => {
     if (wait && item) {
       waitSummary(wait, item.querySelector('.wait-summary'));
       item.classList.toggle('remind', !!waitWhen(wait).remind);
+      const exp = item.querySelector('[data-wait-field="expectedAt"]');
+      if (exp && document.activeElement !== exp) exp.value = wait.expectedAt;
+      const head = item.closest('.waits')?.querySelector(':scope > .waits-summary');
+      if (head) waitsHead(quest, head);
       item.querySelectorAll('.wait-quick[data-days]').forEach((b) => {
         b.title = `요청일(${dateUtil.formatKey(wait.requestedAt)})로부터 ${b.textContent.slice(1)}`;
       });
@@ -1835,6 +1970,7 @@ const view = (() => {
     input.type = 'text';
     input.maxLength = 100;
     input.placeholder = '+ 세부 목표 추가';
+    draft(input, `step:${quest.id}`);
     input.setAttribute('aria-label', `${quest.text}에 세부 목표 추가`);
     form.append(input);
 
@@ -2009,7 +2145,64 @@ const view = (() => {
     el.upcoming.textContent = `📅 앞으로 예정된 일 ${ahead.length}건 · ${days.slice(0, 3).map(dateUtil.shortKey).join(', ')}${days.length > 3 ? ' …' : ''}`;
   }
 
-  function render(state) {
+  // ---- 쓰던 글 지키기 ----
+  // 카드 안 입력칸(세부 목표·대기 추가 등)은 다시 그리면 새로 만들어진다.
+  // 저장 전 글(초안)을 data-draft 열쇠로 기억해 두었다가 다시 그린 뒤 채워 넣는다.
+  // 탭을 새로 열거나 새로고침해도 남도록 이 탭의 sessionStorage 에도 둔다.
+  const DRAFT_KEY = 'todayTodo.v1.drafts';
+  const drafts = new Map((() => {
+    try { return Object.entries(JSON.parse(sessionStorage.getItem(DRAFT_KEY) || '{}')); } catch { return []; }
+  })());
+  function keepDrafts() {
+    try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify(Object.fromEntries(drafts))); } catch {}
+  }
+  function setDraft(key, value) {
+    if (value) drafts.set(key, value); else drafts.delete(key);
+    keepDrafts();
+  }
+  // 열쇠가 prefix 로 시작하는 초안을 지운다 (제출에 성공했을 때)
+  function clearDrafts(prefix) {
+    [...drafts.keys()].filter((k) => k.startsWith(prefix)).forEach((k) => drafts.delete(k));
+    keepDrafts();
+  }
+  function draft(control, key) {
+    control.dataset.draft = key;
+    if (drafts.has(key)) control.value = drafts.get(key);
+    return control;
+  }
+
+  // 지금 보드 안에서 글을 쓰는 중인가 (글자 칸에 커서가 있거나 그 자리 수정 중)
+  function typing() {
+    const a = document.activeElement;
+    if (document.querySelector('#board .step-edit')) return true;
+    return !!a && !!a.closest('#board')
+      && a.matches('textarea, select, input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])');
+  }
+
+  // 바깥에서 온 변경(다른 컴퓨터·다른 탭·1분 시계)은 쓰는 동안 미뤘다가 칸을 벗어나면 그린다
+  let pending = false;
+  document.addEventListener('focusout', () => setTimeout(() => {
+    if (pending && !typing()) render(store.getState());
+  }, 0));
+
+  function render(state, { background = false } = {}) {
+    if (background && typing()) { pending = true; return; }
+    pending = false;
+    // 다시 그린 뒤 커서를 같은 칸, 같은 자리로 돌려놓는다
+    const active = document.activeElement;
+    const again = active && active.closest('#board') && (active.dataset.draft
+      ? `[data-draft="${CSS.escape(active.dataset.draft)}"]` : active.id ? `#${CSS.escape(active.id)}` : null);
+    let range = null;
+    try { range = again ? [active.selectionStart, active.selectionEnd] : null; } catch {}
+    paint(state);
+    if (!again || document.activeElement === active) return;
+    const back = document.querySelector(again);
+    if (!back) return;
+    back.focus({ preventScroll: true });
+    try { if (range && range[0] != null) back.setSelectionRange(range[0], range[1]); } catch {}
+  }
+
+  function paint(state) {
     const day = currentDay();
     const today = dateUtil.key();
     const isToday = day === today;
@@ -2062,7 +2255,12 @@ const view = (() => {
       d.setDate(d.getDate() + n);
       setDay(dateUtil.key(d));
     },
-    setEntryOpen(id, open) { if (open) openEntries.add(id); else openEntries.delete(id); },
+    setEntryOpen(id, open) {
+      if (id.startsWith('wl:')) return setWaitsOpen(id.slice(3), open);
+      if (open) openEntries.add(id); else openEntries.delete(id);
+    },
+    setDraft,
+    clearDrafts,
     journalFields,
     refreshJournalMeta,
     refreshWait,
@@ -2427,6 +2625,7 @@ const search = (() => {
       list.push({ label: '⏳ 대기 기다리는 사람', text: w.waiter, waitId: w.id });
       list.push({ label: '⏳ 대기 메모', text: w.memo, waitId: w.id });
       w.steps.forEach((s) => list.push({ label: '⏳ 회신 뒤 할 일', text: s.text, waitId: w.id }));
+      w.reminders.forEach((r) => list.push({ label: `🔔 ${dateUtil.shortKey(r.date)} 리마인드`, text: r.note, waitId: w.id }));
     });
     return list.filter((f) => f.text && f.text.trim());
   }
@@ -2715,9 +2914,12 @@ const sync = (() => {
     try {
       const { quests } = await request('GET', '/api/quests');
       if (dirty || inflight) return;
-      synced = snapshot(quests.map(storage.normalize));
-      store.replaceAll(quests);
+      const next = quests.map(storage.normalize);
+      synced = snapshot(next);
       setStatus('ok', '☁️ 저장됨');
+      // 바뀐 게 없으면 화면을 건드리지 않는다
+      if (JSON.stringify(next) === JSON.stringify(store.getState().quests)) return;
+      store.replaceAll(quests, { background: true });
     } catch {}
   }
 
@@ -2875,12 +3077,21 @@ const sync = (() => {
       schedStepId: target.closest('.sched-step')?.dataset.schedStepId,
       waitId: target.closest('.wait')?.dataset.waitId,
       waitStepId: target.closest('.wait-step')?.dataset.waitStepId,
+      reminderId: target.closest('.reminder')?.dataset.reminderId,
     };
   }
 
   const findQuest = (id) => store.getState().quests.find((q) => q.id === id);
 
   // 대기 칸을 고친 뒤: 저장만 하고 요약 줄·리마인드·달력만 다시 그린다 (입력 중 커서 유지)
+  function saveReminderField(target, live) {
+    const { questId, waitId, reminderId } = ids(target);
+    const ok = store.setReminderField(questId, waitId, reminderId, target.dataset.remField, target.value, true);
+    if (!ok) { if (!live) view.render(store.getState()); return; }
+    const quest = findQuest(questId);
+    if (quest) view.refreshWait(quest, waitId);
+  }
+
   function saveWaitField(target, live) {
     const { questId, waitId } = ids(target);
     const field = target.dataset.waitField;
@@ -2901,6 +3112,7 @@ const sync = (() => {
     if (action === 'toggle-wait-step') store.toggleWaitStep(questId, ids(e.target).waitId, ids(e.target).waitStepId);
     // 대기 날짜는 고른 즉시, 글자 칸은 다 쓰고 나갈 때 한 번 더 확인
     if (action === 'wait-field') saveWaitField(e.target, false);
+    if (action === 'reminder-field') saveReminderField(e.target, false);
     // 구분 선택은 바로 화면에 반영
     if (action === 'journal-field' && e.target.tagName === 'SELECT') {
       store.setQuestField(questId, e.target.dataset.field, e.target.value);
@@ -2909,10 +3121,13 @@ const sync = (() => {
 
   // 메모·일지 정보 글자 칸은 쓰는 즉시 저장 (화면은 다시 그리지 않아 커서가 튀지 않음)
   board.addEventListener('input', (e) => {
+    // 아직 제출 전인 카드 안 입력칸: 다시 그려도 남도록 초안으로 기억
+    if (e.target.dataset.draft) view.setDraft(e.target.dataset.draft, e.target.value);
     const action = e.target.dataset.action;
     const { questId, entryId } = ids(e.target);
     if (action === 'entry-memo') store.setEntryMemo(questId, entryId, e.target.value);
     if (action === 'wait-field' && e.target.type !== 'date') saveWaitField(e.target, true);
+    if (action === 'reminder-field' && e.target.type !== 'date') saveReminderField(e.target, true);
     if (action === 'journal-field' && e.target.tagName !== 'SELECT') {
       store.setQuestField(questId, e.target.dataset.field, e.target.value, true);
       const quest = store.getState().quests.find((q) => q.id === questId);
@@ -3058,7 +3273,7 @@ const sync = (() => {
         : created > dateUtil.key() ? created : null);
     }
     if (entryId) view.setEntryOpen(entryId, true);
-    if (waitId) view.setEntryOpen(`w:${waitId}`, true);
+    if (waitId) { view.setEntryOpen(`w:${waitId}`, true); view.setEntryOpen(`wl:${questId}`, true); }
     view.render(store.getState());
     const item = entryId ? board.querySelector(`.sched[data-entry-id="${entryId}"]`)
       : waitId ? board.querySelector(`.wait[data-wait-id="${waitId}"]`)
@@ -3110,16 +3325,19 @@ const sync = (() => {
     const { questId, waitId, waitStepId } = ids(btn);
     if (action === 'open-wait-form') {
       view.setEntryOpen(`wn:${questId}`, true);
+      view.setEntryOpen(`wl:${questId}`, true);
       view.render(store.getState());
       const form = board.querySelector(`.quest[data-id="${questId}"] .wait-form`);
       form?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       form?.querySelector('input[name="text"]')?.focus({ preventScroll: true });
     } else if (action === 'wait-quick') {
       const n = Number(btn.dataset.days);
-      const form = btn.closest('.wait-form');
+      const form = btn.closest('.wait-form, .remind-form');
       if (form) {
-        // 새 대기: 오늘(보고 있는 날)로부터
-        form.querySelector('input[name="expectedAt"]').value = view.addDays(view.currentDay(), n);
+        // 새 대기·리마인드: 오늘(보고 있는 날)로부터
+        const exp = form.querySelector('input[name="expectedAt"]');
+        exp.value = view.addDays(view.currentDay(), n);
+        view.setDraft(exp.dataset.draft, exp.value);
       } else {
         const wait = findQuest(questId)?.waits.find((w) => w.id === waitId);
         if (wait) store.setWaitField(questId, waitId, 'expectedAt', view.addDays(wait.requestedAt, n));
@@ -3137,6 +3355,8 @@ const sync = (() => {
         return true;
       }
       store.deleteWait(questId, waitId);
+    } else if (action === 'delete-reminder') {
+      store.deleteReminder(questId, waitId, ids(btn).reminderId);
     } else if (action === 'delete-wait-step') {
       store.deleteWaitStep(questId, waitId, waitStepId);
     } else {
@@ -3207,18 +3427,34 @@ const sync = (() => {
       e.preventDefault();
       const { questId } = ids(e.target);
       const val = (name) => e.target.querySelector(`[name="${name}"]`).value;
-      const id = store.addWait(questId, {
-        text: val('text'), place: val('place'), waiter: val('waiter'), expectedAt: val('expectedAt'),
-      }, view.currentDay());
-      if (!id) { shake(e.target); e.target.querySelector('[name="text"]').focus(); return; }
+      const fields = { text: val('text'), place: val('place'), waiter: val('waiter'), expectedAt: val('expectedAt') };
+      view.clearDrafts(`wn:${questId}:`); // 성공하면 다시 그릴 때 빈 칸이 되도록 먼저 지운다
+      const id = store.addWait(questId, fields, view.currentDay());
+      if (!id) {
+        Object.entries(fields).forEach(([k, v]) => view.setDraft(`wn:${questId}:${k}`, v));
+        shake(e.target);
+        e.target.querySelector('[name="text"]').focus();
+        return;
+      }
       view.setEntryOpen(`wn:${questId}`, false);
       view.render(store.getState());
+      return;
+    }
+    if (e.target.dataset.action === 'add-reminder') {
+      e.preventDefault();
+      const { questId, waitId } = ids(e.target);
+      const val = (name) => e.target.querySelector(`[name="${name}"]`).value;
+      const fields = { expectedAt: val('expectedAt'), note: val('note') };
+      view.clearDrafts(`rf:${waitId}:`);
+      view.setEntryOpen(`rf:${waitId}`, false);
+      if (!store.addReminder(questId, waitId, fields, view.currentDay())) shake(e.target);
       return;
     }
     if (e.target.dataset.action === 'add-wait-step') {
       e.preventDefault();
       const { questId, waitId } = ids(e.target);
       const input = e.target.querySelector('input');
+      view.clearDrafts(`ws:${waitId}`);
       if (store.addWaitStep(questId, waitId, input.value)) {
         board.querySelector(`.wait[data-wait-id="${waitId}"] .sched-step-form input`)?.focus();
       } else {
@@ -3230,6 +3466,7 @@ const sync = (() => {
       e.preventDefault();
       const { questId, entryId } = ids(e.target);
       const input = e.target.querySelector('input');
+      view.clearDrafts(`es:${entryId}`);
       if (store.addEntryStep(questId, entryId, input.value)) {
         // 다시 그린 뒤 같은 일정의 입력창으로 포커스 복귀
         board.querySelector(`.sched[data-entry-id="${entryId}"] .sched-step-form input`)?.focus();
@@ -3242,6 +3479,7 @@ const sync = (() => {
     e.preventDefault();
     const { questId } = ids(e.target);
     const input = e.target.querySelector('input');
+    view.clearDrafts(`step:${questId}`);
     if (store.addStep(questId, input.value)) {
       // 다시 그린 뒤 같은 퀘스트의 입력창으로 포커스 복귀
       board.querySelector(`.quest[data-id="${questId}"] > .step-form input`)?.focus();
@@ -3252,7 +3490,12 @@ const sync = (() => {
 
   // 다른 탭에서 변경되면 반영
   window.addEventListener('storage', (e) => {
-    if (e.key === storage.KEY) location.reload();
+    // 새로고침하지 않고 내용만 바꾼다 (쓰던 글이 날아가지 않게)
+    if (e.key !== storage.KEY) return;
+    try {
+      const quests = JSON.parse(e.newValue || '[]');
+      if (Array.isArray(quests)) store.replaceAll(quests, { background: true, save: false });
+    } catch {}
   });
 
   document.getElementById('daily-icon').append(pixel.svg('sprout', 22));
@@ -3321,8 +3564,5 @@ const sync = (() => {
 
   // 마감 지남·D-day·오늘 표시가 시간이 흐르면서 바뀌도록 1분마다 다시 그린다
   // (카드 안 입력창에 쓰는 중이면 글이 날아가지 않게 건너뛴다)
-  setInterval(() => {
-    if (document.activeElement?.closest('.quest, .cal-entry')) return;
-    view.render(store.getState());
-  }, 60_000);
+  setInterval(() => view.render(store.getState(), { background: true }), 60_000);
 })();
