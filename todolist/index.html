@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>오늘의 할일</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/galmuri@2.40.3/dist/galmuri.css">
-  <link rel="stylesheet" href="style.css?v=14">
+  <link rel="stylesheet" href="style.css?v=18">
 </head>
 <body>
   <!-- DB 모드의 문: 로그인 / 불러오는 중 (app.js 의 sync) -->
@@ -80,6 +80,40 @@
     <!-- 캐릭터들이 가장자리에 둘러앉는 무대 (app.js의 critters가 채움) -->
     <div id="stage" class="stage">
     <div id="board" class="board">
+      <section class="panel pixel-box cal-panel" aria-label="업무 달력">
+        <!-- 업무 달력: 오늘의 노동·스토리 일정·⏳ 대기·🧪 안정도를 한 달력에 (app.js의 renderCalendar가 채움) -->
+        <details class="calendar" open>
+          <summary>📅 업무 달력 <small>오늘의 노동 · 스토리 일정 · ⏳ 대기 · 🧪 안정도</small></summary>
+          <div class="cal-body">
+            <div class="cal-head">
+              <button type="button" class="cal-nav" data-action="cal-prev" aria-label="이전 달">◀</button>
+              <span id="cal-title" class="cal-title"></span>
+              <button type="button" class="cal-nav" data-action="cal-next" aria-label="다음 달">▶</button>
+              <button type="button" class="cal-today" data-action="cal-today">오늘</button>
+            </div>
+            <div class="cal-grid" aria-hidden="true">
+              <span class="cal-dow sun">일</span><span class="cal-dow">월</span><span class="cal-dow">화</span>
+              <span class="cal-dow">수</span><span class="cal-dow">목</span><span class="cal-dow">금</span>
+              <span class="cal-dow sat">토</span>
+            </div>
+            <div id="cal-days" class="cal-grid cal-days"></div>
+
+            <h3 id="cal-day-title" class="cal-day-title"></h3>
+            <ul id="cal-entries" class="cal-entries"></ul>
+            <p id="cal-empty" class="cal-empty" hidden></p>
+            <form id="entry-form" class="entry-form" autocomplete="off">
+              <label for="entry-quest" class="visually-hidden">어디에 적을지</label>
+              <select id="entry-quest"></select>
+              <div class="form-row">
+                <label for="entry-input" class="visually-hidden">이 날의 할 일</label>
+                <input id="entry-input" type="text" maxlength="100" placeholder="이 날 할 일을 적어요">
+                <button type="submit" class="pixel-btn">기록</button>
+              </div>
+            </form>
+          </div>
+        </details>
+      </section>
+
       <!-- 단기 퀘스트: 오늘 빠르게 끝낼 업무 -->
       <section class="panel pixel-box daily-panel" aria-labelledby="daily-title">
         <div class="panel-head">
@@ -157,35 +191,6 @@
           </div>
         </form>
 
-        <!-- 퀘스트 달력: 날짜별로 스토리 퀘스트의 할 일을 기록 (app.js의 calendar가 채움) -->
-        <details class="calendar" open>
-          <summary>📅 퀘스트 달력</summary>
-          <div class="cal-head">
-            <button type="button" class="cal-nav" data-action="cal-prev" aria-label="이전 달">◀</button>
-            <span id="cal-title" class="cal-title"></span>
-            <button type="button" class="cal-nav" data-action="cal-next" aria-label="다음 달">▶</button>
-            <button type="button" class="cal-today" data-action="cal-today">오늘</button>
-          </div>
-          <div class="cal-grid" aria-hidden="true">
-            <span class="cal-dow sun">일</span><span class="cal-dow">월</span><span class="cal-dow">화</span>
-            <span class="cal-dow">수</span><span class="cal-dow">목</span><span class="cal-dow">금</span>
-            <span class="cal-dow sat">토</span>
-          </div>
-          <div id="cal-days" class="cal-grid cal-days"></div>
-
-          <h3 id="cal-day-title" class="cal-day-title"></h3>
-          <ul id="cal-entries" class="cal-entries"></ul>
-          <p id="cal-empty" class="cal-empty" hidden></p>
-          <form id="entry-form" class="entry-form" autocomplete="off">
-            <label for="entry-quest" class="visually-hidden">기록할 스토리 퀘스트</label>
-            <select id="entry-quest"></select>
-            <div class="form-row">
-              <label for="entry-input" class="visually-hidden">이 날의 할 일</label>
-              <input id="entry-input" type="text" maxlength="100" placeholder="이 날 할 일을 적어요">
-              <button type="submit" class="pixel-btn">기록</button>
-            </div>
-          </form>
-        </details>
 
         <ul id="story-list" class="quest-list story-list"></ul>
         <p id="story-empty" class="empty" hidden>아직 시작한 스토리 퀘스트가 없어요.</p>
@@ -194,6 +199,6 @@
     </div>
   </main>
 
-  <script src="app.js?v=14"></script>
+  <script src="app.js?v=18"></script>
 </body>
 </html>

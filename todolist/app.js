@@ -50,6 +50,28 @@ const storage = (() => {
             : [],
         }))
         : [],
+      // 🧪 안정도 시험: 시작일로부터 정해진 날짜마다 확인
+      stabs: Array.isArray(q.stabs)
+        ? q.stabs.filter((t) => t && isDay(t.startAt)).map((t) => ({
+          id: String(t.id),
+          text: typeof t.text === 'string' && t.text.trim() ? t.text : '안정도 시험',
+          startAt: t.startAt,
+          memo: typeof t.memo === 'string' ? t.memo : '',
+          checks: Array.isArray(t.checks)
+            ? t.checks.filter((c) => c && isDay(c.date)).map((c) => ({
+              id: String(c.id),
+              label: typeof c.label === 'string' ? c.label : '',
+              date: c.date,
+              days: Number.isFinite(c.days) ? c.days : null,
+              months: Number.isFinite(c.months) ? c.months : null,
+              custom: !!c.custom,
+              done: !!c.done,
+              doneAt: isDay(c.doneAt) ? c.doneAt : null,
+              note: typeof c.note === 'string' ? c.note : '',
+            }))
+            : [],
+        }))
+        : [],
     };
   }
 
@@ -147,6 +169,21 @@ const dateUtil = {
   // ISO 시각 → 그 시각의 로컬 날짜
   dayOf(iso) {
     return dateUtil.key(new Date(iso));
+  },
+  // 'YYYY-MM-DD' + n일 / n달 (달 끝을 넘으면 그 달 마지막 날)
+  addDays(key, n) {
+    const d = dateUtil.fromKey(key);
+    d.setDate(d.getDate() + n);
+    return dateUtil.key(d);
+  },
+  addMonths(key, n) {
+    const d = dateUtil.fromKey(key);
+    const day = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + n);
+    const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(day, last));
+    return dateUtil.key(d);
   },
   shortKey(key) {
     const [, m, d] = key.split('-').map(Number);
@@ -963,6 +1000,18 @@ const store = (() => {
 
   const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+  // 안정도 확인 계획: 시작 다음 날이 1일차
+  const STAB_PLAN = [
+    { label: '1일차', days: 1 }, { label: '3일차', days: 3 }, { label: '5일차', days: 5 }, { label: '7일차', days: 7 },
+    { label: '2주', days: 14 }, { label: '3주', days: 21 }, { label: '4주', days: 28 },
+    { label: '2달', months: 2 }, { label: '3달', months: 3 },
+  ];
+  const planDate = (start, days, months) => (months != null ? dateUtil.addMonths(start, months) : dateUtil.addDays(start, days ?? 0));
+
+  function findStab(questId, stabId) {
+    return find(questId)?.stabs.find((t) => t.id === stabId);
+  }
+
   function findWait(questId, waitId) {
     return find(questId)?.waits.find((w) => w.id === waitId);
   }
@@ -991,6 +1040,7 @@ const store = (() => {
         steps: [],
         schedule: [],
         waits: [],
+        stabs: [],
         createdAt: dateUtil.stamp(day),
         completedAt: null,
       });
@@ -1215,6 +1265,84 @@ const store = (() => {
       wait.reminders = wait.reminders.filter((r) => r.id !== reminderId);
       commit();
     },
+    // 🧪 안정도 시험: 시작하면 1·3·5·7일차, 2·3·4주, 2·3달 확인일이 저절로 생긴다
+    addStab(questId, fields, day = dateUtil.key()) {
+      const quest = find(questId);
+      if (!quest) return false;
+      const startAt = DAY.test(fields.startAt) ? fields.startAt : day;
+      const stab = {
+        id: newId(),
+        text: clean(fields.text ?? '') || '안정도 시험',
+        startAt,
+        memo: '',
+        checks: STAB_PLAN.map(({ label, days = null, months = null }) => ({
+          id: newId(), label, days, months, custom: false, done: false, doneAt: null, note: '',
+          date: planDate(startAt, days, months),
+        })),
+      };
+      quest.stabs.push(stab);
+      commit();
+      return stab.id;
+    },
+    setStabField(questId, stabId, field, value, silent = false) {
+      const stab = findStab(questId, stabId);
+      if (!stab) return false;
+      const v = String(value);
+      if (field === 'text') { if (!clean(v)) return false; stab.text = clean(v); }
+      else if (field === 'memo') stab.memo = v.slice(0, MEMO_MAX);
+      else if (field === 'startAt') {
+        if (!DAY.test(v)) return false;
+        stab.startAt = v;
+        // 시작일이 바뀌면 직접 고치지 않았고 아직 확인 안 한 날짜를 다시 계산
+        stab.checks.forEach((c) => {
+          if (!c.custom && !c.done && (c.days != null || c.months != null)) c.date = planDate(v, c.days, c.months);
+        });
+      } else return false;
+      if (silent) storage.save(state.quests);
+      else commit();
+      return true;
+    },
+    deleteStab(questId, stabId) {
+      const quest = find(questId);
+      if (!quest) return;
+      quest.stabs = quest.stabs.filter((t) => t.id !== stabId);
+      commit();
+    },
+    toggleStabCheck(questId, stabId, checkId, day = dateUtil.key()) {
+      const check = findStab(questId, stabId)?.checks.find((c) => c.id === checkId);
+      if (!check) return;
+      check.done = !check.done;
+      check.doneAt = check.done ? day : null;
+      commit();
+    },
+    setStabCheckField(questId, stabId, checkId, field, value, silent = false) {
+      const check = findStab(questId, stabId)?.checks.find((c) => c.id === checkId);
+      if (!check) return false;
+      const v = String(value);
+      if (field === 'label') check.label = v.slice(0, 40);
+      else if (field === 'note') check.note = v.slice(0, 500);
+      else if (field === 'date') { if (!DAY.test(v)) return false; check.date = v; check.custom = true; }
+      else return false;
+      if (silent) storage.save(state.quests);
+      else commit();
+      return true;
+    },
+    addStabCheck(questId, stabId, label, date) {
+      const stab = findStab(questId, stabId);
+      if (!stab || !DAY.test(date)) return false;
+      stab.checks.push({
+        id: newId(), label: String(label).trim().slice(0, 40) || '추가 확인', date,
+        days: null, months: null, custom: true, done: false, doneAt: null, note: '',
+      });
+      commit();
+      return true;
+    },
+    deleteStabCheck(questId, stabId, checkId) {
+      const stab = findStab(questId, stabId);
+      if (!stab) return;
+      stab.checks = stab.checks.filter((c) => c.id !== checkId);
+      commit();
+    },
     // 회신 뒤 할 일
     addWaitStep(questId, waitId, text) {
       const wait = findWait(questId, waitId);
@@ -1368,6 +1496,26 @@ const view = (() => {
     return btn;
   }
 
+  // ⏳ 대기 · 🧪 안정도 버튼을 세로로 묶어 할 일 글자 자리를 넓게 둔다
+  function tools(...btns) {
+    const box = make('span', 'quest-tools');
+    box.append(...btns);
+    return box;
+  }
+
+  // 카드에 🧪 안정도 추가 폼 열기 (진행 중인 시험이 있으면 개수, 오늘 확인할 게 있으면 🔔)
+  function stabButton(quest) {
+    const active = quest.stabs.filter((t) => t.checks.some((c) => !c.done)).length;
+    const due = quest.stabs.some((t) => stabState(t).due.length);
+    const btn = make('button', 'wait-btn stab-btn' + (active ? ' has' : '') + (due ? ' due' : ''),
+      `${due ? '🔔' : '🧪'} 안정도${active ? ` ${active}` : ''}`);
+    btn.type = 'button';
+    btn.dataset.action = 'open-stab-form';
+    btn.title = '안정도 시험 추가 (1·3·5·7일차, 2·3·4주, 2·3달 확인일 자동)';
+    btn.setAttribute('aria-label', `${quest.text}에 안정도 시험 추가`);
+    return btn;
+  }
+
   // 오늘의 노동·세부 목표 글자 고치기 (글자를 더블클릭해도 된다)
   function editButton(label, action) {
     const btn = deleteButton(label, action);
@@ -1470,13 +1618,15 @@ const view = (() => {
       checkbox(quest.completed, `${diff.label}: ${quest.text} 완료`, 'toggle-quest'),
       tag,
       body,
-      waitButton(quest),
+      tools(waitButton(quest), stabButton(quest)),
       editButton(`${quest.text} 수정`, 'edit-quest'),
       deleteButton(`${quest.text} 삭제`, 'delete-quest'),
       renderJournal(quest),
     );
     const waits = renderWaits(quest);
     if (waits) li.append(waits);
+    const stabs = renderStabs(quest);
+    if (stabs) li.append(stabs);
     return li;
   }
 
@@ -1874,6 +2024,221 @@ const view = (() => {
     return box;
   }
 
+  // ---- 🧪 안정도 ----
+  // due: 확인 안 했고 날짜가 오늘이거나 지난 확인일, next: 그다음 확인일
+  function stabState(stab, today = dateUtil.key()) {
+    const open = [...stab.checks].filter((c) => !c.done).sort((a, b) => a.date.localeCompare(b.date));
+    return { due: open.filter((c) => c.date <= today), next: open.find((c) => c.date > today) || null, left: open.length };
+  }
+
+  function stabWhen(stab, today = dateUtil.key()) {
+    const st = stabState(stab, today);
+    if (!stab.checks.length) return { text: '확인일 없음', cls: '' };
+    if (st.due.length) {
+      const first = st.due[0];
+      const late = dateUtil.daysBetween(first.date, today);
+      return { text: `🔔 확인하기: ${st.due.map((c) => c.label).join('·')}${late ? ` (${late}일 지남)` : ' (오늘)'}`, cls: 'overdue', remind: true };
+    }
+    if (st.next) return { text: `다음 ${st.next.label} · D-${dateUtil.daysBetween(today, st.next.date)}`, cls: '' };
+    return { text: '✓ 모두 확인', cls: 'done' };
+  }
+
+  function checkWhen(check, today = dateUtil.key()) {
+    if (check.done) return { text: `✓ ${dateUtil.shortKey(check.doneAt || check.date)} 확인`, cls: 'done' };
+    if (check.date === today) return { text: '🔔 오늘', cls: 'overdue' };
+    if (check.date < today) return { text: `🔔 ${dateUtil.daysBetween(check.date, today)}일 지남`, cls: 'overdue' };
+    return { text: `D-${dateUtil.daysBetween(today, check.date)}`, cls: '' };
+  }
+
+  function stabSummary(stab, summary) {
+    const when = stabWhen(stab);
+    const done = stab.checks.filter((c) => c.done).length;
+    summary.replaceChildren(
+      make('span', 'wait-text', `🧪 ${stab.text}`),
+      make('span', `sched-when ${when.cls}`, when.text),
+      make('span', 'sched-extra', `${dateUtil.shortKey(stab.startAt)} 시작 · ${dateUtil.daysBetween(stab.startAt, dateUtil.key())}일째 · 확인 ${done}/${stab.checks.length}${stab.memo.trim() ? ' · 📝' : ''}`),
+    );
+  }
+
+  function stabsHead(quest, head) {
+    const active = quest.stabs.filter((t) => t.checks.some((c) => !c.done)).length;
+    const due = quest.stabs.filter((t) => stabState(t).due.length).length;
+    head.replaceChildren(make('span', '', quest.stabs.length
+      ? `🧪 안정도 ${active ? `${active}건 진행 중` : '— 모두 확인 끝'}${quest.stabs.length > active ? ` · 끝 ${quest.stabs.length - active}` : ''}`
+      : '🧪 안정도'));
+    if (due) head.append(make('span', 'sched-when overdue', `🔔 ${due}`));
+  }
+
+  function stabInput(type, field, value, label, cls, attr = 'stabField') {
+    const c = make(type === 'textarea' ? 'textarea' : 'input', cls);
+    if (type === 'textarea') c.rows = 2; else c.type = type;
+    c.value = value;
+    c.dataset.action = attr === 'stabField' ? 'stab-field' : 'stab-check-field';
+    c.dataset[attr] = field;
+    c.setAttribute('aria-label', label);
+    return c;
+  }
+
+  // 카드의 🧪 안정도 묶음 (접고 펴기). 시험이 없고 추가 폼도 닫혀 있으면 안 그린다
+  function renderStabs(quest) {
+    if (!quest.stabs.length && !openEntries.has(`sn:${quest.id}`)) return null;
+    const box = make('details', 'waits stabs');
+    box.dataset.openKey = `sl:${quest.id}`;
+    box.open = !foldedWaits.has(`s:${quest.id}`);
+    const head = make('summary', 'waits-summary stabs-summary');
+    stabsHead(quest, head);
+    box.append(head);
+
+    const order = (t) => { const st = stabState(t); return st.due.length ? `0${st.due[0].date}` : st.next ? `1${st.next.date}` : `2${t.startAt}`; };
+    const list = make('ul', 'wait-list');
+    [...quest.stabs].sort((a, b) => order(a).localeCompare(order(b))).forEach((stab) => {
+      const when = stabWhen(stab);
+      const item = make('li', 'wait stab' + (when.cls === 'done' ? ' done' : '') + (when.remind ? ' remind' : ''));
+      item.dataset.stabId = stab.id;
+      const details = make('details', 'sched-detail wait-detail');
+      details.dataset.openKey = `s:${stab.id}`;
+      details.open = openEntries.has(details.dataset.openKey);
+      const summary = make('summary', 'sched-summary wait-summary stab-summary');
+      stabSummary(stab, summary);
+
+      const p = `t-${stab.id}`;
+      const grid = make('div', 'wait-grid');
+      const field = (label, control, cls) => {
+        const wrap = make('div', `wait-field ${cls}`);
+        control.id = `${p}-${cls}`;
+        const lab = make('label', '', label);
+        lab.htmlFor = control.id;
+        wrap.append(lab, control);
+        return wrap;
+      };
+      const start = stabInput('date', 'startAt', stab.startAt, '시작일', 'wait-date');
+      grid.append(
+        field('무엇의 안정도인가', stabInput('text', 'text', stab.text, '안정도 이름', ''), 'wf-text'),
+        field('시작일 (바꾸면 아직 확인 안 한 날짜를 다시 계산해요)', start, 'wf-dates'),
+        field('메모 (조건·보관 위치 등)', stabInput('textarea', 'memo', stab.memo, '안정도 메모', ''), 'wf-memo'),
+      );
+      grid.querySelectorAll('input[type="text"]').forEach((c) => { c.maxLength = 100; });
+
+      // 확인일 목록: ✓ 체크 + 이름 + 날짜 + 확인 메모 (모두 그 자리에서 고침)
+      const checks = make('ul', 'stab-checks');
+      [...stab.checks].sort((a, b) => a.date.localeCompare(b.date)).forEach((check) => {
+        const cw = checkWhen(check);
+        const row = make('li', 'stab-check' + (check.done ? ' done' : '') + (cw.cls === 'overdue' ? ' remind' : ''));
+        row.dataset.checkId = check.id;
+        const label = stabInput('text', 'label', check.label, '확인 이름', 'stab-label', 'checkField');
+        label.maxLength = 40;
+        const note = stabInput('text', 'note', check.note, `${check.label} 확인 메모`, 'rem-note', 'checkField');
+        note.maxLength = 500;
+        note.placeholder = '확인 메모 (색·향·외관·분리…)';
+        row.append(
+          checkbox(check.done, `${stab.text} ${check.label} 확인`, 'toggle-stab-check'),
+          label,
+          stabInput('date', 'date', check.date, `${check.label} 날짜`, 'wait-date rem-date', 'checkField'),
+          make('span', `sched-when ${cw.cls}`, cw.text),
+          note,
+          deleteButton(`${check.label} 확인일 삭제`, 'delete-stab-check'),
+        );
+        checks.append(row);
+      });
+
+      // 확인일 추가
+      const addCheck = make('form', 'stab-add-check');
+      addCheck.dataset.action = 'add-stab-check';
+      addCheck.autocomplete = 'off';
+      const addLabel = make('input', 'stab-label');
+      addLabel.type = 'text';
+      addLabel.name = 'label';
+      addLabel.maxLength = 40;
+      addLabel.placeholder = '예: 6달';
+      addLabel.setAttribute('aria-label', '추가할 확인 이름');
+      draft(addLabel, `tc:${stab.id}:label`);
+      const addDate = make('input', 'wait-date rem-date');
+      addDate.type = 'date';
+      addDate.name = 'date';
+      addDate.setAttribute('aria-label', '추가할 확인 날짜');
+      draft(addDate, `tc:${stab.id}:date`);
+      const addBtn = make('button', 'wait-quick', '＋ 확인일 추가');
+      addBtn.type = 'submit';
+      addCheck.append(addLabel, addDate, addBtn);
+
+      const actions = make('div', 'wait-actions');
+      const remove = make('button', 'sched-remove', '안정도 삭제');
+      remove.type = 'button';
+      remove.dataset.action = 'delete-stab';
+      actions.append(remove);
+
+      const body = make('div', 'sched-body wait-body stab-body');
+      body.append(grid, make('p', 'sched-sub-title', '확인일 (체크하면 확인한 날이 찍혀요)'), checks, addCheck, actions);
+      details.append(summary, body);
+      item.append(details);
+      list.append(item);
+    });
+    box.append(list);
+
+    // 새 안정도 시험
+    const add = make('details', 'wait-new');
+    add.dataset.openKey = `sn:${quest.id}`;
+    add.open = openEntries.has(add.dataset.openKey);
+    add.append(make('summary', '', '🧪 안정도 추가'));
+    const form = make('form', 'wait-form stab-form');
+    form.dataset.action = 'add-stab';
+    form.autocomplete = 'off';
+    const g = make('div', 'wait-grid');
+    const nameWrap = make('div', 'wait-field wf-text');
+    const name = make('input');
+    name.type = 'text';
+    name.name = 'text';
+    name.id = `sn-${quest.id}-text`;
+    name.maxLength = 100;
+    name.placeholder = '예: 시안 B 안정도, ○○ 샴푸 부향 안정도';
+    draft(name, `sn:${quest.id}:text`);
+    const nameLab = make('label', '', '무엇의 안정도인가');
+    nameLab.htmlFor = name.id;
+    nameWrap.append(nameLab, name);
+    const startWrap = make('div', 'wait-field wf-dates');
+    const st = make('input', 'wait-date');
+    st.type = 'date';
+    st.name = 'startAt';
+    st.id = `sn-${quest.id}-start`;
+    st.value = currentDay();
+    draft(st, `sn:${quest.id}:startAt`);
+    const stLab = make('label', '', '시작일');
+    stLab.htmlFor = st.id;
+    startWrap.append(stLab, st);
+    g.append(nameWrap, startWrap);
+    const hint = make('p', 'stab-hint', '시작하면 1·3·5·7일차, 2·3·4주, 2·3달 확인일이 저절로 생겨요 (1일차 = 시작 다음 날). 날짜는 나중에 고칠 수 있어요.');
+    const submit = make('button', 'pixel-btn wait-submit', '🧪 안정도 시작');
+    submit.type = 'submit';
+    form.append(g, hint, submit);
+    add.append(form);
+    box.append(add);
+    return box;
+  }
+
+  // 안정도 칸을 고치는 동안: 요약 줄·리마인드·달력만 바꾼다
+  function refreshStab(quest, stabId) {
+    const stab = quest.stabs.find((t) => t.id === stabId);
+    const item = document.querySelector(`.quest[data-id="${quest.id}"] .stab[data-stab-id="${stabId}"]`);
+    if (stab && item) {
+      stabSummary(stab, item.querySelector('.stab-summary'));
+      item.querySelectorAll('.stab-check').forEach((row) => {
+        const check = stab.checks.find((c) => c.id === row.dataset.checkId);
+        if (!check) return;
+        const date = row.querySelector('[data-check-field="date"]');
+        if (date && document.activeElement !== date) date.value = check.date;
+        const cw = checkWhen(check);
+        const tag = row.querySelector('.sched-when');
+        tag.className = `sched-when ${cw.cls}`;
+        tag.textContent = cw.text;
+      });
+      const head = item.closest('.stabs')?.querySelector(':scope > .stabs-summary');
+      if (head) stabsHead(quest, head);
+    }
+    const all = store.getState().quests;
+    renderReminders(all);
+    renderCalendar(all);
+  }
+
   // 대기 글자·날짜를 고치는 동안: 입력창은 그대로 두고 요약 줄·리마인드·달력만 바꾼다
   function refreshWait(quest, waitId) {
     const wait = quest.waits.find((w) => w.id === waitId);
@@ -1895,26 +2260,40 @@ const view = (() => {
   }
 
   // 보드 맨 위 🔔 리마인드 줄: 예상일이 오늘이거나 지난 대기만 (없으면 숨김)
+  // 보드 맨 위 🔔 리마인드 줄: 예상일이 오늘이거나 지난 대기 + 확인할 날이 된 안정도 (없으면 숨김)
   function renderReminders(all) {
-    const due = dueWaits(all);
-    el.remind.hidden = !due.length;
-    if (!due.length) return;
+    const today = dateUtil.key();
+    const items = dueWaits(all, today).map(({ quest, wait }) => ({
+      quest, date: wait.expectedAt, action: 'goto-wait', id: ['waitId', wait.id],
+      text: `⏳ ${wait.text}`, meta: wait.place.trim(),
+    }));
+    all.forEach((quest) => quest.stabs.forEach((stab) => {
+      const st = stabState(stab, today);
+      if (!st.due.length) return;
+      items.push({
+        quest, date: st.due[0].date, action: 'goto-stab', id: ['stabId', stab.id],
+        text: `🧪 ${stab.text}`, meta: `${st.due.map((c) => c.label).join('·')} 확인`,
+      });
+    }));
+    items.sort((x, y) => x.date.localeCompare(y.date));
+    el.remind.hidden = !items.length;
+    if (!items.length) return;
     const list = make('span', 'remind-list');
-    due.forEach(({ quest, wait }) => {
+    items.forEach((it) => {
       const btn = make('button', 'remind-item');
       btn.type = 'button';
-      btn.dataset.action = 'goto-wait';
-      btn.dataset.questId = quest.id;
-      btn.dataset.waitId = wait.id;
-      const late = dateUtil.daysBetween(wait.expectedAt, dateUtil.key());
+      btn.dataset.action = it.action;
+      btn.dataset.questId = it.quest.id;
+      btn.dataset[it.id[0]] = it.id[1];
+      const late = dateUtil.daysBetween(it.date, today);
       btn.append(
-        make('span', 'remind-text', wait.text),
-        make('span', 'remind-meta', [wait.place.trim(), late ? `${late}일 지남` : '오늘'].filter(Boolean).join(' · ')),
+        make('span', 'remind-text', it.text),
+        make('span', 'remind-meta', [it.meta, late ? `${late}일 지남` : '오늘'].filter(Boolean).join(' · ')),
       );
-      btn.title = `${quest.text} — 카드에서 열기`;
+      btn.title = `${it.quest.text} — 카드에서 열기`;
       list.append(btn);
     });
-    el.remind.replaceChildren(make('span', 'remind-title', `🔔 리마인드 ${due.length}건`), list);
+    el.remind.replaceChildren(make('span', 'remind-title', `🔔 리마인드 ${items.length}건`), list);
   }
 
   function renderStory(quest, day) {
@@ -1932,6 +2311,7 @@ const view = (() => {
       checkbox(quest.completed, `${quest.text} 퀘스트 완료`, 'toggle-quest'),
       title,
       waitButton(quest),
+      stabButton(quest),
       deleteButton(`${quest.text} 퀘스트 삭제`, 'delete-quest'),
     );
 
@@ -1981,6 +2361,8 @@ const view = (() => {
     if (quest.schedule.length) li.append(renderSchedule(quest));
     const waits = renderWaits(quest);
     if (waits) li.append(waits);
+    const stabs = renderStabs(quest);
+    if (stabs) li.append(stabs);
     li.append(steps);
     if (!quest.completed) li.append(form);
     if (quest.completed) {
@@ -1998,38 +2380,75 @@ const view = (() => {
     return colors;
   }
 
-  // all: 모든 퀘스트. 일정은 스토리 퀘스트, ⏳ 대기 예상일은 두 종류 모두에서 모은다
+  // ---- 📅 업무 달력 (대시보드 맨 위) ----
+  // 날짜별로 모은다: 오늘의 노동(마감일, 없으면 수주일) · 스토리 일정 · 대기 예상일 · 안정도 확인일
+  const KIND_ORDER = { daily: 0, entry: 1, wait: 2, stab: 3 };
+  function calendarItems(all, colors, today) {
+    const byDate = new Map();
+    const add = (date, item) => {
+      if (!byDate.has(date)) byDate.set(date, []);
+      byDate.get(date).push(item);
+    };
+    all.forEach((quest) => {
+      const color = colors.get(quest.id) || 'var(--line)';
+      if (quest.type === 'daily') {
+        const date = quest.due ? quest.due.split('T')[0] : dateUtil.dayOf(quest.createdAt);
+        add(date, {
+          kind: 'daily', quest, color, done: quest.completed, text: quest.text,
+          when: quest.completed ? { text: '✓ 완료', cls: 'done' }
+            : quest.due ? { text: `⏰ ${dateUtil.dueLabel(quest.due).text}`, cls: dateUtil.dueLabel(quest.due).overdue ? 'overdue' : '' }
+              : { text: '수주', cls: '' },
+          target: { action: 'goto-quest' },
+        });
+      }
+      quest.schedule.forEach((entry) => add(entry.date, {
+        kind: 'entry', quest, color, done: entry.done, text: entry.text, when: entryWhen(entry, today),
+        extra: [entry.steps.length ? `세부 ${entry.steps.filter((x) => x.done).length}/${entry.steps.length}` : '', entry.memo.trim() ? `📝 ${entry.memo.trim().split('\n')[0]}` : ''],
+        target: { action: 'goto-entry', entryId: entry.id },
+      }));
+      quest.waits.forEach((wait) => {
+        if (!wait.expectedAt) return;
+        add(wait.expectedAt, {
+          kind: 'wait', quest, color, done: !!wait.receivedAt, text: `⏳ ${wait.text}`, when: waitWhen(wait, today),
+          extra: [wait.place.trim() && `📮 ${wait.place.trim()}`, wait.waiter.trim() && `🙋 ${wait.waiter.trim()}`],
+          target: { action: 'goto-wait', waitId: wait.id },
+        });
+      });
+      quest.stabs.forEach((stab) => stab.checks.forEach((check) => add(check.date, {
+        kind: 'stab', quest, color, done: check.done, text: `🧪 ${stab.text} · ${check.label}`, when: checkWhen(check, today),
+        extra: [check.note.trim() && `📝 ${check.note.trim()}`],
+        target: { action: 'goto-stab', stabId: stab.id },
+      })));
+    });
+    byDate.forEach((list) => list.sort((x, y) => KIND_ORDER[x.kind] - KIND_ORDER[y.kind] || Number(x.done) - Number(y.done)));
+    return byDate;
+  }
+
+  function setTarget(btn, item) {
+    btn.dataset.action = item.target.action;
+    btn.dataset.questId = item.quest.id;
+    if (item.target.entryId) btn.dataset.entryId = item.target.entryId;
+    if (item.target.waitId) btn.dataset.waitId = item.target.waitId;
+    if (item.target.stabId) btn.dataset.stabId = item.target.stabId;
+  }
+
   function renderCalendar(all) {
     const story = all.filter((q) => q.type === 'story');
     const colors = questColors(story);
     const today = dateUtil.key();
-
-    // 날짜별 기록 모으기: { 'YYYY-MM-DD': [{ quest, entry }] }
-    const byDate = new Map();
-    story.forEach((quest) => quest.schedule.forEach((entry) => {
-      if (!byDate.has(entry.date)) byDate.set(entry.date, []);
-      byDate.get(entry.date).push({ quest, entry });
-    }));
-    // 대기 예상일: { 'YYYY-MM-DD': [{ quest, wait }] }
-    const waitsByDate = new Map();
-    all.forEach((quest) => quest.waits.forEach((wait) => {
-      if (!wait.expectedAt) return;
-      if (!waitsByDate.has(wait.expectedAt)) waitsByDate.set(wait.expectedAt, []);
-      waitsByDate.get(wait.expectedAt).push({ quest, wait });
-    }));
+    const byDate = calendarItems(all, colors, today);
 
     const year = cal.month.getFullYear();
     const month = cal.month.getMonth();
     el.calTitle.textContent = `${year}년 ${month + 1}월`;
 
-    // 일요일부터 시작하는 6주 격자
+    // 일요일부터 시작하는 6주 격자. 칸마다 그날 일을 작은 꼬리표로 (최대 3개 + 나머지 수)
     const start = new Date(year, month, 1 - cal.month.getDay());
     const cells = [];
     for (let i = 0; i < 42; i++) {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const key = dateUtil.key(d);
       const items = byDate.get(key) || [];
-      const dayWaits = waitsByDate.get(key) || [];
       const btn = make('button', 'cal-day');
       btn.type = 'button';
       btn.dataset.action = 'cal-pick';
@@ -2040,92 +2459,70 @@ const view = (() => {
       if (key === today) btn.classList.add('today');
       if (key === cal.selected) btn.classList.add('selected');
       btn.setAttribute('aria-pressed', String(key === cal.selected));
-      btn.setAttribute('aria-label', `${dateUtil.formatKey(key)}${items.length ? `, 할 일 ${items.length}개` : ''}${dayWaits.length ? `, 대기 ${dayWaits.length}개` : ''}`);
+      btn.setAttribute('aria-label', `${dateUtil.formatKey(key)}${items.length ? `, 할 일 ${items.length}개` : ''}`);
       btn.append(make('span', 'cal-num', String(d.getDate())));
-      if (dayWaits.length) {
-        // 대기 예상일: ⏳ 표시 (모두 회신 받았으면 흐리게)
-        const open = dayWaits.some((it) => !it.wait.receivedAt);
-        btn.append(make('span', 'cal-wait' + (open ? '' : ' done'), '⏳'));
-      }
       if (items.length) {
-        // 일정이 있는 날엔 곰돌이 포셰트 얼굴. 털색은 퀘스트 색, 여러 퀘스트면 겹쳐서 최대 3마리
-        const bears = make('span', 'cal-bears');
-        const quests = [...new Set(items.map((it) => it.quest.id))];
-        quests.slice(0, 3).forEach((id) => bears.append(pixel.svg('bear', 20, { F: colors.get(id) })));
-        btn.append(bears);
+        const chips = make('span', 'cal-chips');
+        items.slice(0, 3).forEach((it) => {
+          const chip = make('span', `cal-chip chip-${it.kind}` + (it.done ? ' done' : '') + (it.when?.cls === 'overdue' ? ' late' : ''));
+          if (it.kind === 'entry') chip.append(pixel.svg('bear', 12, { F: it.color }));
+          if (it.kind === 'daily') chip.append(pixel.svg(it.quest.difficulty === 'hunt' ? 'sword' : 'sprout', 10));
+          chip.append(make('span', 'cal-chip-text', it.text));
+          chips.append(chip);
+        });
+        if (items.length > 3) chips.append(make('span', 'cal-more', `+${items.length - 3}`));
+        btn.append(chips);
       }
       cells.push(btn);
     }
     el.calDays.replaceChildren(...cells);
 
-    // 선택한 날의 할 일
+    // 선택한 날의 일: 누르면 카드의 그 자리로 이동해 펼친다 (체크는 카드에서)
     const items = byDate.get(cal.selected) || [];
     el.calDayTitle.textContent = `${dateUtil.formatKey(cal.selected)} 할 일`;
-    // 달력에서는 보기만 한다. 누르면 카드의 그 일정으로 이동해 펼친다 (체크는 카드에서).
-    el.calEntries.replaceChildren(...items.map(({ quest, entry }) => {
-      const li = make('li', 'cal-entry' + (entry.done ? ' done' : ''));
+    const KIND_LABEL = { daily: '오늘의 노동', entry: '스토리 일정', wait: '대기', stab: '안정도' };
+    el.calEntries.replaceChildren(...items.map((it) => {
+      const li = make('li', `cal-entry cal-${it.kind}-entry` + (it.done ? ' done' : ''));
       const btn = make('button', 'cal-entry-btn');
       btn.type = 'button';
-      btn.dataset.action = 'goto-entry';
-      btn.dataset.questId = quest.id;
-      btn.dataset.entryId = entry.id;
-      const tag = make('span', 'entry-quest', quest.text);
-      tag.style.setProperty('--quest', colors.get(quest.id));
-      const when = entryWhen(entry, today);
+      setTarget(btn, it);
       const line = make('span', 'cal-entry-line');
-      line.append(make('span', 'entry-text', entry.text), make('span', `sched-when ${when.cls}`, when.text));
-      btn.append(line, tag);
-      const stepsDone = entry.steps.filter((s) => s.done).length;
-      if (entry.steps.length || entry.memo.trim()) {
-        const extra = make('span', 'cal-entry-extra');
-        if (entry.steps.length) extra.append(make('span', '', `세부 ${stepsDone}/${entry.steps.length}`));
-        if (entry.memo.trim()) extra.append(make('span', 'cal-entry-memo', `📝 ${entry.memo.trim().split('\n')[0]}`));
-        btn.append(extra);
+      line.append(make('span', `cal-kind kind-${it.kind}`, KIND_LABEL[it.kind]), make('span', 'entry-text', it.text));
+      if (it.when) line.append(make('span', `sched-when ${it.when.cls}`, it.when.text));
+      btn.append(line);
+      if (it.kind !== 'daily') {
+        const tag = make('span', 'entry-quest', it.quest.text);
+        tag.style.setProperty('--quest', it.color);
+        btn.append(tag);
       }
-      btn.setAttribute('aria-label', `${quest.text} · ${entry.text} (${when.text}) — 카드에서 열기`);
+      const extra = (it.extra || []).filter(Boolean);
+      if (extra.length) {
+        const ex = make('span', 'cal-entry-extra');
+        extra.forEach((t) => ex.append(make('span', 'cal-entry-memo', t)));
+        btn.append(ex);
+      }
+      btn.setAttribute('aria-label', `${KIND_LABEL[it.kind]}: ${it.text}${it.when ? ` (${it.when.text})` : ''} — 카드에서 열기`);
       li.append(btn);
       return li;
     }));
-    // 그날이 예상일인 대기 (누르면 카드의 그 대기로 이동)
-    const selWaits = waitsByDate.get(cal.selected) || [];
-    el.calEntries.append(...selWaits.map(({ quest, wait }) => {
-      const li = make('li', 'cal-entry cal-wait-entry' + (wait.receivedAt ? ' done' : ''));
-      const btn = make('button', 'cal-entry-btn');
-      btn.type = 'button';
-      btn.dataset.action = 'goto-wait';
-      btn.dataset.questId = quest.id;
-      btn.dataset.waitId = wait.id;
-      const when = waitWhen(wait, today);
-      const line = make('span', 'cal-entry-line');
-      line.append(make('span', 'entry-text', `⏳ ${wait.text}`), make('span', `sched-when ${when.cls}`, when.text));
-      const tag = make('span', 'entry-quest', quest.text);
-      tag.style.setProperty('--quest', colors.get(quest.id) || 'var(--line)');
-      btn.append(line, tag);
-      const extra = [wait.place.trim() && `📮 ${wait.place.trim()}`, wait.waiter.trim() && `🙋 ${wait.waiter.trim()}`].filter(Boolean);
-      if (extra.length) btn.append(make('span', 'cal-entry-extra', extra.join(' · ')));
-      btn.setAttribute('aria-label', `대기: ${wait.text} (${when.text}) — 카드에서 열기`);
-      li.append(btn);
-      return li;
-    }));
-    el.calEmpty.hidden = items.length + selWaits.length > 0;
-    el.calEmpty.textContent = story.length || selWaits.length
-      ? '이 날 기록된 할 일이 없어요.'
-      : '스토리 퀘스트를 먼저 수주하면 날짜별 할 일을 기록할 수 있어요.';
+    el.calEmpty.hidden = items.length > 0;
+    el.calEmpty.textContent = '이 날 기록된 일이 없어요. 아래에서 이 날 할 일을 적을 수 있어요.';
 
-    // 기록할 퀘스트 선택지: 진행 중인 스토리 퀘스트 (바뀔 때만 다시 그려 선택을 유지)
+    // 이 날 할 일 적기: 오늘의 노동(이 날 수주) 또는 진행 중인 스토리 퀘스트의 일정 (바뀔 때만 다시 그려 선택 유지)
     const active = story.filter((q) => !q.completed);
     const signature = active.map((q) => q.id + q.text).join('|');
     if (el.entryQuest.dataset.signature !== signature) {
       const previous = el.entryQuest.value;
-      el.entryQuest.replaceChildren(...active.map((q) => {
-        const opt = make('option', '', `🚩 ${q.text}`);
+      const daily = make('option', '', '🌱 오늘의 노동 (이 날 수주)');
+      daily.value = '__daily__';
+      el.entryQuest.replaceChildren(daily, ...active.map((q) => {
+        const opt = make('option', '', `🚩 ${q.text} 일정`);
         opt.value = q.id;
         return opt;
       }));
-      if (active.some((q) => q.id === previous)) el.entryQuest.value = previous;
+      if ([...el.entryQuest.options].some((o) => o.value === previous)) el.entryQuest.value = previous;
       el.entryQuest.dataset.signature = signature;
     }
-    el.entryForm.hidden = active.length === 0;
   }
 
   // 보고 있는 날짜. null이면 '오늘'을 따라간다 (자정이 지나면 저절로 다음 날)
@@ -2257,6 +2654,7 @@ const view = (() => {
     },
     setEntryOpen(id, open) {
       if (id.startsWith('wl:')) return setWaitsOpen(id.slice(3), open);
+      if (id.startsWith('sl:')) return setWaitsOpen(`s:${id.slice(3)}`, open);
       if (open) openEntries.add(id); else openEntries.delete(id);
     },
     setDraft,
@@ -2264,6 +2662,7 @@ const view = (() => {
     journalFields,
     refreshJournalMeta,
     refreshWait,
+    refreshStab,
     addDays,
   };
 })();
@@ -2626,6 +3025,11 @@ const search = (() => {
       list.push({ label: '⏳ 대기 메모', text: w.memo, waitId: w.id });
       w.steps.forEach((s) => list.push({ label: '⏳ 회신 뒤 할 일', text: s.text, waitId: w.id }));
       w.reminders.forEach((r) => list.push({ label: `🔔 ${dateUtil.shortKey(r.date)} 리마인드`, text: r.note, waitId: w.id }));
+    });
+    q.stabs.forEach((t) => {
+      list.push({ label: '🧪 안정도', text: t.text, stabId: t.id });
+      list.push({ label: '🧪 안정도 메모', text: t.memo, stabId: t.id });
+      t.checks.forEach((c) => list.push({ label: `🧪 ${c.label} 확인 메모`, text: c.note, stabId: t.id }));
     });
     return list.filter((f) => f.text && f.text.trim());
   }
@@ -3078,12 +3482,24 @@ const sync = (() => {
       waitId: target.closest('.wait')?.dataset.waitId,
       waitStepId: target.closest('.wait-step')?.dataset.waitStepId,
       reminderId: target.closest('.reminder')?.dataset.reminderId,
+      stabId: target.closest('.stab')?.dataset.stabId,
+      checkId: target.closest('.stab-check')?.dataset.checkId,
     };
   }
 
   const findQuest = (id) => store.getState().quests.find((q) => q.id === id);
 
   // 대기 칸을 고친 뒤: 저장만 하고 요약 줄·리마인드·달력만 다시 그린다 (입력 중 커서 유지)
+  function saveStabField(target, live) {
+    const { questId, stabId, checkId } = ids(target);
+    const ok = target.dataset.action === 'stab-field'
+      ? store.setStabField(questId, stabId, target.dataset.stabField, target.value, true)
+      : store.setStabCheckField(questId, stabId, checkId, target.dataset.checkField, target.value, true);
+    if (!ok) { if (!live) view.render(store.getState()); return; }
+    const quest = findQuest(questId);
+    if (quest) view.refreshStab(quest, stabId);
+  }
+
   function saveReminderField(target, live) {
     const { questId, waitId, reminderId } = ids(target);
     const ok = store.setReminderField(questId, waitId, reminderId, target.dataset.remField, target.value, true);
@@ -3113,6 +3529,11 @@ const sync = (() => {
     // 대기 날짜는 고른 즉시, 글자 칸은 다 쓰고 나갈 때 한 번 더 확인
     if (action === 'wait-field') saveWaitField(e.target, false);
     if (action === 'reminder-field') saveReminderField(e.target, false);
+    if (action === 'stab-field' || action === 'stab-check-field') saveStabField(e.target, false);
+    if (action === 'toggle-stab-check') {
+      const { stabId, checkId } = ids(e.target);
+      store.toggleStabCheck(questId, stabId, checkId, view.currentDay());
+    }
     // 구분 선택은 바로 화면에 반영
     if (action === 'journal-field' && e.target.tagName === 'SELECT') {
       store.setQuestField(questId, e.target.dataset.field, e.target.value);
@@ -3128,6 +3549,7 @@ const sync = (() => {
     if (action === 'entry-memo') store.setEntryMemo(questId, entryId, e.target.value);
     if (action === 'wait-field' && e.target.type !== 'date') saveWaitField(e.target, true);
     if (action === 'reminder-field' && e.target.type !== 'date') saveReminderField(e.target, true);
+    if ((action === 'stab-field' || action === 'stab-check-field') && e.target.type !== 'date') saveStabField(e.target, true);
     if (action === 'journal-field' && e.target.tagName !== 'SELECT') {
       store.setQuestField(questId, e.target.dataset.field, e.target.value, true);
       const quest = store.getState().quests.find((q) => q.id === questId);
@@ -3195,6 +3617,7 @@ const sync = (() => {
       btn.dataset.questId = quest.id;
       if (hit.entryId) btn.dataset.entryId = hit.entryId;
       if (hit.waitId) btn.dataset.waitId = hit.waitId;
+      if (hit.stabId) btn.dataset.stabId = hit.stabId;
 
       const title = document.createElement('span');
       title.className = 'search-title';
@@ -3243,7 +3666,7 @@ const sync = (() => {
     const hit = e.target.closest('.search-hit');
     if (!hit) return;
     searchResults.hidden = true;
-    reveal(hit.dataset.questId, hit.dataset.entryId, false, hit.dataset.waitId);
+    reveal(hit.dataset.questId, hit.dataset.entryId, false, hit.dataset.waitId, hit.dataset.stabId);
   });
   // 검색창 바깥을 누르면 결과를 닫는다
   document.addEventListener('click', (e) => {
@@ -3264,7 +3687,7 @@ const sync = (() => {
 
   // 퀘스트(와 그 일정)를 찾아가 보여 준다.
   // 지금 보는 날짜의 보드에 없으면 그 퀘스트가 있던 날(끝낸 날, 아니면 오늘)로 이동한다.
-  function reveal(questId, entryId, keepDay = false, waitId = null) {
+  function reveal(questId, entryId, keepDay = false, waitId = null, stabId = null) {
     const quest = store.getState().quests.find((q) => q.id === questId);
     if (!quest) return;
     if (!keepDay || !daybook.on(quest, view.currentDay())) {
@@ -3274,10 +3697,12 @@ const sync = (() => {
     }
     if (entryId) view.setEntryOpen(entryId, true);
     if (waitId) { view.setEntryOpen(`w:${waitId}`, true); view.setEntryOpen(`wl:${questId}`, true); }
+    if (stabId) { view.setEntryOpen(`s:${stabId}`, true); view.setEntryOpen(`sl:${questId}`, true); }
     view.render(store.getState());
     const item = entryId ? board.querySelector(`.sched[data-entry-id="${entryId}"]`)
       : waitId ? board.querySelector(`.wait[data-wait-id="${waitId}"]`)
-        : board.querySelector(`.quest[data-id="${questId}"]`);
+        : stabId ? board.querySelector(`.stab[data-stab-id="${stabId}"]`)
+          : board.querySelector(`.quest[data-id="${questId}"]`);
     if (!item) return;
     item.scrollIntoView({ behavior: 'smooth', block: 'center' });
     (item.querySelector('summary') || item).focus?.({ preventScroll: true });
@@ -3365,11 +3790,47 @@ const sync = (() => {
     return true;
   }
 
-  // 머리글의 🔔 리마인드 줄: 누르면 그 대기로 이동
+  // 달력·리마인드 줄에서 카드로 찾아가기
+  function gotoAction(btn) {
+    const { action, questId, waitId, stabId } = btn.dataset;
+    if (action === 'goto-wait') reveal(questId, null, true, waitId);
+    else if (action === 'goto-stab') reveal(questId, null, true, null, stabId);
+    else if (action === 'goto-quest') reveal(questId, null, true);
+    else return false;
+    return true;
+  }
+
+  // 머리글의 🔔 리마인드 줄: 누르면 그 대기·안정도로 이동
   document.getElementById('remind').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action="goto-wait"]');
-    if (btn) reveal(btn.dataset.questId, null, true, btn.dataset.waitId);
+    const btn = e.target.closest('[data-action^="goto-"]');
+    if (btn) gotoAction(btn);
   });
+
+  // 🧪 안정도 버튼들
+  function stabAction(action, btn) {
+    const { questId, stabId, checkId } = ids(btn);
+    if (action === 'open-stab-form') {
+      view.setEntryOpen(`sn:${questId}`, true);
+      view.setEntryOpen(`sl:${questId}`, true);
+      view.render(store.getState());
+      const form = board.querySelector(`.quest[data-id="${questId}"] .stab-form`);
+      form?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      form?.querySelector('input[name="text"]')?.focus({ preventScroll: true });
+    } else if (action === 'delete-stab') {
+      if (btn.dataset.armed !== 'true') {
+        btn.dataset.armed = 'true';
+        btn.textContent = '한 번 더 누르면 삭제돼요';
+        setTimeout(() => { btn.dataset.armed = 'false'; btn.textContent = '안정도 삭제'; }, 3000);
+        return true;
+      }
+      store.deleteStab(questId, stabId);
+    } else if (action === 'delete-stab-check') {
+      store.deleteStabCheck(questId, stabId, checkId);
+    } else {
+      return false;
+    }
+    return true;
+  }
 
   board.addEventListener('dblclick', (e) => {
     const text = e.target.closest('.step-text, .quest.daily .quest-text');
@@ -3385,8 +3846,9 @@ const sync = (() => {
     if (editing) return startEdit(btn.closest(editing));
     if (calendarAction(action, btn)) return;
     if (action === 'goto-entry') return reveal(btn.dataset.questId, btn.dataset.entryId, true);
-    if (action === 'goto-wait') return reveal(btn.dataset.questId, null, true, btn.dataset.waitId);
+    if (gotoAction(btn)) return;
     if (waitAction(action, btn)) return;
+    if (stabAction(action, btn)) return;
     if (action === 'go-day') {
       view.setDay(btn.dataset.date);
       view.render(store.getState());
@@ -3415,7 +3877,11 @@ const sync = (() => {
       e.preventDefault();
       const input = document.getElementById('entry-input');
       const questId = document.getElementById('entry-quest').value;
-      if (store.addEntry(questId, view.calendar.selected(), input.value)) {
+      const date = view.calendar.selected();
+      const ok = questId === '__daily__'
+        ? store.addQuest('daily', input.value, 'weed', null, {}, date)
+        : store.addEntry(questId, date, input.value);
+      if (ok) {
         input.value = '';
       } else {
         shake(e.target);
@@ -3438,6 +3904,31 @@ const sync = (() => {
       }
       view.setEntryOpen(`wn:${questId}`, false);
       view.render(store.getState());
+      return;
+    }
+    if (e.target.dataset.action === 'add-stab') {
+      e.preventDefault();
+      const { questId } = ids(e.target);
+      const val = (name) => e.target.querySelector(`[name="${name}"]`).value;
+      const fields = { text: val('text'), startAt: val('startAt') };
+      view.clearDrafts(`sn:${questId}:`);
+      const id = store.addStab(questId, fields, view.currentDay());
+      if (!id) { shake(e.target); return; }
+      view.setEntryOpen(`sn:${questId}`, false);
+      view.setEntryOpen(`s:${id}`, true);
+      view.render(store.getState());
+      return;
+    }
+    if (e.target.dataset.action === 'add-stab-check') {
+      e.preventDefault();
+      const { questId, stabId } = ids(e.target);
+      const label = e.target.querySelector('[name="label"]').value;
+      const date = e.target.querySelector('[name="date"]').value;
+      view.clearDrafts(`tc:${stabId}:`);
+      if (!store.addStabCheck(questId, stabId, label, date)) {
+        view.setDraft(`tc:${stabId}:label`, label);
+        shake(e.target);
+      }
       return;
     }
     if (e.target.dataset.action === 'add-reminder') {

@@ -1773,9 +1773,6 @@ button, input { font: inherit; color: inherit; }
 .wait-submit { font-size: 12px; padding: 4px 12px; }
 .quest.completed .wait-new { display: none; }
 
-/* 달력의 ⏳ 예상일 표시 */
-.cal-wait { position: absolute; top: 1px; right: 2px; font-size: 10px; line-height: 1; }
-.cal-wait.done { opacity: .35; }
 
 /* 머리글의 🔔 리마인드 줄 */
 .remind {
@@ -1851,3 +1848,98 @@ button, input { font: inherit; color: inherit; }
 .remind-form label { font-size: 11px; color: var(--text-muted); }
 .remind-form .rem-note { display: block; width: 100%; }
 .remind-form .wait-submit { justify-self: start; }
+
+/* ---------- 📅 업무 달력 패널 (대시보드 맨 위, 가로 전체) ---------- */
+.cal-panel { grid-column: 1 / -1; padding: 0; }
+.cal-panel .calendar { margin: 0; border: 0; padding: 14px 18px 18px; }
+.cal-panel .calendar > summary { font-size: 18px; }
+.cal-panel .calendar > summary small { margin-left: 8px; font-family: var(--font); font-size: 11px; color: var(--text-muted); }
+.cal-panel .cal-day {
+  align-items: stretch;
+  height: auto;
+  min-height: 86px;
+  padding: 3px 4px 4px;
+  text-align: left;
+}
+.cal-panel .cal-num { align-self: flex-start; padding-left: 2px; }
+.cal-chips { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cal-chip {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 0 3px;
+  border-left: 3px solid var(--line);
+  background: var(--surface);
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--text);
+}
+.cal-chip svg { flex: none; }
+.cal-chip-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cal-chip.chip-daily { border-left-color: var(--green-dark); }
+.cal-chip.chip-entry { border-left-color: var(--pink); }
+.cal-chip.chip-wait { border-left-color: #e0b13a; }
+.cal-chip.chip-stab { border-left-color: #a07ad6; }
+.cal-chip.late { background: var(--pink-soft); }
+.cal-chip.done { opacity: .5; }
+.cal-chip.done .cal-chip-text { text-decoration: line-through; }
+.cal-more { font-size: 10px; color: var(--text-muted); padding-left: 3px; }
+
+.cal-kind {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.cal-kind.kind-daily { border-color: var(--green-dark); color: var(--green-dark); }
+.cal-kind.kind-wait { border-color: #e0b13a; color: #a07a14; }
+.cal-kind.kind-stab { border-color: #a07ad6; color: #7a55b0; }
+
+/* 넓은 화면: 고른 날 목록과 적기 칸을 달력 아래 두 칸으로 (details 안쪽은 .cal-body 로 감싸 grid) */
+@media (min-width: 900px) {
+  .cal-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 24px;
+  }
+  .cal-body > .cal-head,
+  .cal-body > .cal-grid { grid-column: 1 / -1; }
+  .cal-body > .cal-day-title,
+  .cal-body > .cal-entries,
+  .cal-body > .cal-empty { grid-column: 1; }
+  .cal-body > .entry-form { grid-column: 2; grid-row: 4 / span 3; align-self: start; margin-top: 12px; }
+}
+
+/* ---------- 🧪 안정도 ---------- */
+.stab-btn.has { border-color: #a07ad6; background: #f1e8fb; }
+.stab-btn.due { border-color: var(--pink-dark); background: var(--pink-soft); color: var(--pink-dark); }
+.stabs { border-left-color: #a07ad6; }
+.stab-checks { margin: 0 0 6px; padding: 0; list-style: none; }
+.stab-check { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+.stab-check:last-child { border-bottom: 0; }
+.stab-check .pixel-check { width: 16px; height: 16px; border-width: 2px; background-size: 10px; }
+.stab-check .wait-date { display: inline-block; width: auto; min-height: 28px; font-size: 11px; }
+.stab-check .icon-btn { width: 28px; height: 28px; }
+.stab-check:hover .icon-btn { opacity: 1; }
+.stab-check.done .stab-label { color: var(--text-muted); text-decoration: line-through; }
+.stab-check.remind { background: var(--pink-soft); }
+.stab-label {
+  width: 56px;
+  min-height: 28px;
+  padding: 0 4px;
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.stab-label:focus { outline: none; background: var(--sky-soft); }
+.stab-add-check { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.stab-add-check .wait-date { display: inline-block; width: auto; min-height: 28px; font-size: 11px; }
+.stab-hint { margin: 0 0 6px; font-size: 11px; color: var(--text-muted); }
+
+.quest-tools { flex: none; display: flex; flex-direction: column; align-items: stretch; gap: 2px; }
+.quest-tools .wait-btn { text-align: left; }
