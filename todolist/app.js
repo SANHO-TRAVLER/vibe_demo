@@ -2381,7 +2381,7 @@ const view = (() => {
   }
 
   // ---- 📅 업무 달력 (대시보드 맨 위) ----
-  // 날짜별로 모은다: 오늘의 노동(마감일, 없으면 수주일) · 스토리 일정 · 대기 예상일 · 안정도 확인일
+  // 날짜별로 모은다: 스토리 일정 · 대기 예상일 · 안정도 확인일 (오늘의 노동은 보드에서 보므로 넣지 않음)
   const KIND_ORDER = { daily: 0, entry: 1, wait: 2, stab: 3 };
   function calendarItems(all, colors, today) {
     const byDate = new Map();
@@ -2391,16 +2391,6 @@ const view = (() => {
     };
     all.forEach((quest) => {
       const color = colors.get(quest.id) || 'var(--line)';
-      if (quest.type === 'daily') {
-        const date = quest.due ? quest.due.split('T')[0] : dateUtil.dayOf(quest.createdAt);
-        add(date, {
-          kind: 'daily', quest, color, done: quest.completed, text: quest.text,
-          when: quest.completed ? { text: '✓ 완료', cls: 'done' }
-            : quest.due ? { text: `⏰ ${dateUtil.dueLabel(quest.due).text}`, cls: dateUtil.dueLabel(quest.due).overdue ? 'overdue' : '' }
-              : { text: '수주', cls: '' },
-          target: { action: 'goto-quest' },
-        });
-      }
       quest.schedule.forEach((entry) => add(entry.date, {
         kind: 'entry', quest, color, done: entry.done, text: entry.text, when: entryWhen(entry, today),
         extra: [entry.steps.length ? `세부 ${entry.steps.filter((x) => x.done).length}/${entry.steps.length}` : '', entry.memo.trim() ? `📝 ${entry.memo.trim().split('\n')[0]}` : ''],
