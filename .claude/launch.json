@@ -107,6 +107,20 @@
         "sumbi"
       ],
       "port": 8129
+    },
+    {
+      "name": "bossa",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8130",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "bossa"
+      ],
+      "port": 8130
     }
   ]
 }
